@@ -267,23 +267,29 @@ async function runE2ETest() {
   assert.strictEqual(lunchReschedule.valid, false, 'Slot overlapping lunch break must be rejected');
   console.log('✓ PASS: Reschedule into college lunch recess properly prevented');
 
-  // Find a provably open slot dynamically from current schedule for Dr. Roy & Room 302
+  // Find a provably open slot dynamically from current schedule for Dr. Roy, Room 302, and Batch CSE-5A
   const currentSchedule = await fetch(`${BASE_URL}/api/schedule`).then((r) => r.json() as any);
   const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+  const candidatePeriods = [0, 1, 2, 3, 5, 6]; // 4 is 13:00-14:00 Lunch; 5 is 14:00-15:00; 6 is 15:00-16:00
   let openDay = 'Friday';
-  let openPeriod = 2;
+  let openPeriod = 6;
   let targetRoom = 'Room 302';
 
-  for (const d of weekdays) {
-    for (let p = 0; p < 6; p++) {
-      if (p === 4) continue; // skip lunch
-      const isTaken = currentSchedule.entries.some(
-        (e: any) => e.day === d && e.periodIndex === p && (e.roomId === 'r-302' || e.teacherId === 't-1')
-      );
+  slotSearch: for (const d of weekdays) {
+    for (const p of candidatePeriods) {
+      const slotStart = 540 + p * 60;
+      const slotEnd = slotStart + 60;
+      const isTaken = currentSchedule.entries.some((e: any) => {
+        if (e.day !== d) return false;
+        const eStart = e.startMinute ?? (540 + (e.periodIndex ?? 0) * 60);
+        const eEnd = e.endMinute ?? (eStart + 60);
+        if (!(slotStart < eEnd && slotEnd > eStart)) return false;
+        return e.roomId === 'r-302' || e.teacherId === 't-1' || e.batchId === 'batch-1';
+      });
       if (!isTaken) {
         openDay = d;
         openPeriod = p;
-        break;
+        break slotSearch;
       }
     }
   }
@@ -319,7 +325,11 @@ async function runE2ETest() {
   // Check alert dispatched
   const alertsRes = await fetch(`${BASE_URL}/api/alerts?batchId=batch-1`).then((r) => r.json() as any);
   assert.ok(alertsRes.alerts.length > 0, 'Live alert must be dispatched to students');
-  console.log('✓ PASS: Real-time alerts verified in dispatch log:', alertsRes.alerts[0].message);
+  const rescheduleAlert = alertsRes.alerts.find(
+    (a: any) => a.batchId === 'batch-1' && String(a.message || '').includes(targetRoom)
+  );
+  assert.ok(rescheduleAlert, 'Live reschedule alert for targetRoom must be returned by GET /api/alerts');
+  console.log('✓ PASS: Real-time alerts verified in dispatch log:', rescheduleAlert.message);
 
   console.log('\n======================================================');
   console.log(' ALL 20 BACKEND TESTS & SECURITY ASSERTIONS PASSED (100%)');

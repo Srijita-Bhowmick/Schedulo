@@ -3,8 +3,10 @@ import { AlertTriangle, Download, FileDown, ShieldCheck } from 'lucide-react'
 import {
   ScheduleBlock,
   StudentDashboardData,
+  getStoredToken,
   getStudentDashboard,
 } from '../services/api'
+import { isDemoToken } from '../services/demoSandbox'
 import { Badge, Button, StatusPill, Surface } from '../components/ui'
 import { WeeklyBoxMatrix } from '../components/WeeklyBoxMatrix'
 import { ClassDetailModal } from '../components/modals/ClassDetailModal'
@@ -128,7 +130,9 @@ export function StudentDashboard() {
               <ShieldCheck size={17} color="#90C2E7" />
             </div>
             <div style={{ padding: '20px 21px' }}>
-              <StatusPill tone="mist">2FA VERIFIED</StatusPill>
+              <StatusPill tone="mist">
+                {isDemoToken(getStoredToken()) ? 'DEMO SANDBOX' : '2FA VERIFIED'}
+              </StatusPill>
               <p style={{ color: '#C7E3F7', fontSize: 12, lineHeight: 1.6, margin: '17px 0 21px' }}>
                 Your role-based session is verified. 13:00–14:00 lunch recess is locked campus-wide.
               </p>

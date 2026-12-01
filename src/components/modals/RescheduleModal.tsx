@@ -15,6 +15,7 @@ export function RescheduleModal({
   setRoom,
   setBatch,
   validation,
+  validationValid,
   loading,
   onValidate,
   onConfirm,
@@ -30,11 +31,21 @@ export function RescheduleModal({
   setRoom: (value: string) => void
   setBatch: (value: string) => void
   validation: string
+  validationValid?: boolean | null
   loading: boolean
   onValidate: () => void
   onConfirm: () => void
   onClose: () => void
 }) {
+  const isInvalid =
+    validationValid === false ||
+    Boolean(
+      validation &&
+        (validation.includes('occupied') ||
+          validation.includes('overlaps') ||
+          validation.includes('conflict') ||
+          validation.includes('collision'))
+    )
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
@@ -122,9 +133,9 @@ export function RescheduleModal({
 
           {validation && (
             <div
-              className={cn('form-status', validation.includes('occupied') && 'form-status--clash')}
+              className={cn('form-status', isInvalid && 'form-status--clash')}
               style={
-                validation.includes('occupied')
+                isInvalid
                   ? { borderColor: 'var(--ember)', color: '#ff9e87', background: 'rgba(224, 109, 83, 0.15)' }
                   : undefined
               }
@@ -136,7 +147,8 @@ export function RescheduleModal({
           <Button
             tone="ember"
             icon={Send}
-            disabled={!validation || validation.includes('occupied')}
+            loading={loading}
+            disabled={!validation || isInvalid}
             onClick={onConfirm}
           >
             Confirm &amp; Dispatch Live Alert

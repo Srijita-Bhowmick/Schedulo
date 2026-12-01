@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { db } from '../db/db.js';
-import { ScheduleEntryData } from '../engine/SchedulingEngine.js';
+import { AuthenticatedRequest } from '../auth/auth.middleware.js';
+import { ScheduleEntryRow } from '../types/db.types.js';
 import { getCurrentIsoWeekIST } from '../utils/date.js';
 
 export class ScheduleController {
@@ -98,9 +99,25 @@ export class ScheduleController {
     }
   }
 
-  static removeEntry(req: Request, res: Response): void {
+  static removeEntry(req: AuthenticatedRequest, res: Response): void {
     try {
       const { id } = req.params;
+      const entry = db.prepare('SELECT * FROM schedule_entries WHERE id = ?').get(id) as ScheduleEntryRow | undefined;
+      if (!entry) {
+        res.status(404).json({ error: 'Schedule entry not found' });
+        return;
+      }
+
+      if (req.user?.role === 'ADMIN' && req.user.departmentId && entry.department_id && req.user.departmentId !== entry.department_id) {
+        res.status(403).json({ error: 'Cannot delete schedule entry belonging to another department' });
+        return;
+      }
+
+      if (req.user?.role === 'TEACHER' && req.user.teacherId && entry.teacher_id !== req.user.teacherId) {
+        res.status(403).json({ error: 'Teachers can only remove their own assigned classes' });
+        return;
+      }
+
       db.prepare('DELETE FROM schedule_entries WHERE id = ?').run(id);
       res.json({ success: true, message: 'Schedule entry removed' });
     } catch (err: any) {

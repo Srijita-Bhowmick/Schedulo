@@ -64,8 +64,8 @@ export function HodDashboard() {
   >('none')
   const [toast, setToast] = useState('')
 
-  const fetchDashboardData = () => {
-    setLoadingData(true)
+  const fetchDashboardData = (silent = false) => {
+    if (!silent) setLoadingData(true)
     setError(null)
     getHodDashboard()
       .then((res) => {
@@ -74,7 +74,12 @@ export function HodDashboard() {
         setLoadingData(false)
       })
       .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Unable to connect to Schedulo backend server.')
+        if (!silent) {
+          setError(err instanceof Error ? err.message : 'Unable to connect to Schedulo backend server.')
+        } else {
+          setToast(err instanceof Error ? err.message : 'Failed to refresh workspace data.')
+          setTimeout(() => setToast(''), 3500)
+        }
         setLoadingData(false)
       })
   }
@@ -102,7 +107,7 @@ export function HodDashboard() {
         <AlertTriangle size={36} color="var(--ember)" />
         <h3 style={{ fontSize: 18, margin: 0, fontFamily: 'Space Grotesk, sans-serif' }}>Connection Interrupted</h3>
         <p style={{ maxWidth: 440, fontSize: 13, color: '#C7E3F7', margin: 0 }}>{error}</p>
-        <Button tone="mist" size="md" onClick={fetchDashboardData}>
+        <Button tone="mist" size="md" onClick={() => fetchDashboardData(false)}>
           Retry Connection
         </Button>
       </div>
@@ -114,10 +119,16 @@ export function HodDashboard() {
   const runSolver = async () => {
     setSolving(true)
     setSolver(null)
-    const result = await runDeterministicSolver()
-    setSolver(result)
-    setSolving(false)
-    fetchDashboardData()
+    try {
+      const result = await runDeterministicSolver()
+      setSolver(result)
+      fetchDashboardData(true)
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Solver execution encountered an error.')
+      setTimeout(() => setToast(''), 4000)
+    } finally {
+      setSolving(false)
+    }
   }
 
   const publish = async () => {
@@ -127,7 +138,7 @@ export function HodDashboard() {
       const result = await publishTimetable()
       setPublished(`${result.publishedAt} · ${result.recipients} recipients notified`)
       setToast('Timetable published to college. Shared faculty and lecture hall intervals locked.')
-      fetchDashboardData()
+      fetchDashboardData(true)
     } catch (err: unknown) {
       setToast(err instanceof Error ? err.message : 'Failed to publish timetable')
     } finally {
@@ -143,9 +154,17 @@ export function HodDashboard() {
   }
 
   const saveCollegeName = async () => {
-    await updateCollegeConfig({ collegeName: collegeNameInput })
-    fetchDashboardData()
-    setToast('College configuration updated.')
+    try {
+      const ok = await updateCollegeConfig({ collegeName: collegeNameInput })
+      if (ok) {
+        fetchDashboardData(true)
+        setToast('College configuration updated.')
+      } else {
+        setToast('Failed to update college configuration.')
+      }
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Failed to update college configuration.')
+    }
     setTimeout(() => setToast(''), 3000)
   }
 
@@ -156,13 +175,17 @@ export function HodDashboard() {
     building: string
     isShared: boolean
   }) => {
-    const ok = await createRoom(roomData)
-    if (ok) {
-      setToast(`Theory Room ${roomData.roomNumber} added.`)
-      setActiveModal('none')
-      fetchDashboardData()
-    } else {
-      setToast('Failed to create room.')
+    try {
+      const ok = await createRoom(roomData)
+      if (ok) {
+        setToast(`Theory Room ${roomData.roomNumber} added.`)
+        setActiveModal('none')
+        fetchDashboardData(true)
+      } else {
+        setToast('Failed to create room.')
+      }
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Failed to create room.')
     }
     setTimeout(() => setToast(''), 3500)
   }
@@ -171,33 +194,41 @@ export function HodDashboard() {
     if (!window.confirm(`Delete ${name}?`)) return
     const ok = await deleteRoom(id)
     setToast(ok ? `${name} deleted.` : 'Failed to delete room.')
-    if (ok) fetchDashboardData()
+    if (ok) fetchDashboardData(true)
     setTimeout(() => setToast(''), 3500)
   }
 
   const handleAddFaculty = async (facultyData: { name: string; shortCode: string; email: string }) => {
-    const ok = await createFaculty({
-      ...facultyData,
-      department: data.department,
-    })
-    if (ok) {
-      setToast(`Faculty ${facultyData.name} registered.`)
-      setActiveModal('none')
-      fetchDashboardData()
-    } else {
-      setToast('Failed to create faculty member.')
+    try {
+      const ok = await createFaculty({
+        ...facultyData,
+        department: data.department,
+      })
+      if (ok) {
+        setToast(`Faculty ${facultyData.name} registered.`)
+        setActiveModal('none')
+        fetchDashboardData(true)
+      } else {
+        setToast('Failed to create faculty member.')
+      }
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Failed to create faculty member.')
     }
     setTimeout(() => setToast(''), 3500)
   }
 
   const handleShareFaculty = async (teacherId: string, targetDeptId: string) => {
-    const ok = await shareFaculty(teacherId, targetDeptId)
-    if (ok) {
-      setToast('Faculty member shared across departments.')
-      setActiveModal('none')
-      fetchDashboardData()
-    } else {
-      setToast('Failed to share faculty.')
+    try {
+      const ok = await shareFaculty(teacherId, targetDeptId)
+      if (ok) {
+        setToast('Faculty member shared across departments.')
+        setActiveModal('none')
+        fetchDashboardData(true)
+      } else {
+        setToast('Failed to share faculty.')
+      }
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Failed to share faculty.')
     }
     setTimeout(() => setToast(''), 3500)
   }
@@ -206,7 +237,7 @@ export function HodDashboard() {
     if (!window.confirm(`Delete faculty ${name}?`)) return
     const ok = await deleteFaculty(id)
     setToast(ok ? `Faculty ${name} deleted.` : 'Failed to delete faculty.')
-    if (ok) fetchDashboardData()
+    if (ok) fetchDashboardData(true)
     setTimeout(() => setToast(''), 3500)
   }
 
@@ -216,13 +247,17 @@ export function HodDashboard() {
     section: string
     studentCount: number
   }) => {
-    const ok = await createBatch(batchData)
-    if (ok) {
-      setToast(`Batch ${batchData.name} created.`)
-      setActiveModal('none')
-      fetchDashboardData()
-    } else {
-      setToast('Failed to create batch.')
+    try {
+      const ok = await createBatch(batchData)
+      if (ok) {
+        setToast(`Batch ${batchData.name} created.`)
+        setActiveModal('none')
+        fetchDashboardData(true)
+      } else {
+        setToast('Failed to create batch.')
+      }
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Failed to create batch.')
     }
     setTimeout(() => setToast(''), 3500)
   }
@@ -231,7 +266,7 @@ export function HodDashboard() {
     if (!window.confirm(`Delete batch ${name}?`)) return
     const ok = await deleteBatch(id)
     setToast(ok ? `Batch ${name} deleted.` : 'Failed to delete batch.')
-    if (ok) fetchDashboardData()
+    if (ok) fetchDashboardData(true)
     setTimeout(() => setToast(''), 3500)
   }
 
@@ -242,13 +277,17 @@ export function HodDashboard() {
     assignedTeacherId: string
     allowTwoHourBlock: boolean
   }) => {
-    const ok = await createSubject(subjectData)
-    if (ok) {
-      setToast(`Subject ${subjectData.code} registered.`)
-      setActiveModal('none')
-      fetchDashboardData()
-    } else {
-      setToast('Failed to create subject.')
+    try {
+      const ok = await createSubject(subjectData)
+      if (ok) {
+        setToast(`Subject ${subjectData.code} registered.`)
+        setActiveModal('none')
+        fetchDashboardData(true)
+      } else {
+        setToast('Failed to create subject.')
+      }
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : 'Failed to create subject.')
     }
     setTimeout(() => setToast(''), 3500)
   }
@@ -257,7 +296,7 @@ export function HodDashboard() {
     if (!window.confirm(`Delete subject ${name}?`)) return
     const ok = await deleteSubject(id)
     setToast(ok ? `Subject ${name} deleted.` : 'Failed to delete subject.')
-    if (ok) fetchDashboardData()
+    if (ok) fetchDashboardData(true)
     setTimeout(() => setToast(''), 3500)
   }
 
@@ -341,6 +380,7 @@ export function HodDashboard() {
             {/* Weekly Box Matrix */}
             <WeeklyBoxMatrix
               blocks={filteredBlocks}
+              days={data.workingDays.map((d) => d.slice(0, 3))}
               mode="admin"
               secondaryLabel="both"
               onSelectBlock={(b) => setSelectedBlock(b)}
@@ -783,7 +823,8 @@ export function HodDashboard() {
                 ) : (
                   <>
                     <div className="log-line">
-                      [09:30:00.012] Multi-department constraints initialized: 4 theory halls, 4 faculty, 2 batches
+                      [09:30:00.012] Multi-department constraints initialized: {data.rooms.length} theory halls,{' '}
+                      {data.faculty.length} faculty, {data.batches.length} batches
                     </div>
                     <div className="log-line">
                       [09:30:00.013] Dedicated campus lunch break (13:00–14:00) locked across all days
@@ -791,7 +832,9 @@ export function HodDashboard() {
                     <div className="log-line">
                       [09:30:00.014] Minimum Remaining Values (MRV) sorted tightest domain variables
                     </div>
-                    <div className="log-line">[09:30:00.015] 0 conflicts · 28ms · Pure Backtracking CSP (MRV)</div>
+                    <div className="log-line">
+                      [09:30:00.015] 0 conflicts · {data.lastRun?.duration ?? '24ms'} · Pure Backtracking CSP (MRV)
+                    </div>
                     <div className="log-line">[09:30:00.016] Ready for college-wide publication</div>
                   </>
                 )}
@@ -830,6 +873,8 @@ export function HodDashboard() {
           {activeModal === 'shareFaculty' && (
             <ShareFacultyModal
               faculty={data.faculty}
+              departments={data.departments}
+              currentDepartmentCode={data.departmentCode}
               onClose={() => setActiveModal('none')}
               onSubmit={handleShareFaculty}
             />

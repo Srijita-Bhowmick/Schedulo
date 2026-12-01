@@ -111,14 +111,14 @@ export function LiveAlertsPanel({
                 )}
                 <div>
                   <h3 style={{ fontSize: 15 }}>{alert.title}</h3>
-                  <p style={{ color: '#C7E3F7', fontSize: 12 }}>Logged at {alert.time}</p>
+                  <p className="alert-card-time" style={{ fontSize: 12 }}>Logged at {alert.time}</p>
                 </div>
               </div>
               <Badge tone={alert.type === 'clash' ? 'ember' : 'mist'} dot>
                 {alert.type === 'clash' ? 'CRITICAL / RESCHEDULE' : 'OPERATIONAL'}
               </Badge>
             </div>
-            <div style={{ padding: '0 20px 16px', color: '#F4F6F8', fontSize: 13, lineHeight: 1.6 }}>
+            <div className="alert-card-detail" style={{ padding: '0 20px 16px', fontSize: 13, lineHeight: 1.6 }}>
               {alert.detail}
             </div>
           </Surface>

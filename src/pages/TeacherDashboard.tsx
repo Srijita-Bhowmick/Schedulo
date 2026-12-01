@@ -26,16 +26,25 @@ export function TeacherDashboard() {
   const [targetBatch, setTargetBatch] = useState('CSE-5A')
   const [isThisWeekOnly, setIsThisWeekOnly] = useState(true)
   const [validation, setValidation] = useState('')
+  const [validationValid, setValidationValid] = useState<boolean | null>(null)
   const [loading, setLoading] = useState(false)
   const [toast, setToast] = useState('')
 
-  const loadData = () => {
-    setLoadingData(true)
+  const loadData = (silent = false) => {
+    if (!silent) setLoadingData(true)
     setError(null)
     getTeacherDashboard()
       .then((result) => {
         setData(result)
         setUnavailable(result.unavailable)
+        if (!silent) {
+          if (result.rooms.length > 0 && !result.rooms.includes(targetRoom)) {
+            setTargetRoom(result.rooms[0])
+          }
+          if (result.batches.length > 0 && !result.batches.includes(targetBatch)) {
+            setTargetBatch(result.batches[0])
+          }
+        }
         setLoadingData(false)
       })
       .catch((err: unknown) => {
@@ -67,7 +76,7 @@ export function TeacherDashboard() {
         <AlertTriangle size={36} color="var(--ember)" />
         <h3 style={{ fontSize: 18, margin: 0, fontFamily: 'Space Grotesk, sans-serif' }}>Connection Interrupted</h3>
         <p style={{ maxWidth: 440, fontSize: 13, color: '#C7E3F7', margin: 0 }}>{error}</p>
-        <Button tone="mist" size="md" onClick={loadData}>
+        <Button tone="mist" size="md" onClick={() => loadData(false)}>
           Retry Connection
         </Button>
       </div>
@@ -80,21 +89,29 @@ export function TeacherDashboard() {
     // [M-20] Cleanly reset validation state when modal closes
     setModalOpen(false)
     setValidation('')
+    setValidationValid(null)
     setSelectedBlock(null)
   }
 
   const toggleSlot = async (day: string, time: string) => {
     const key = `${day}-${time}`
+    const prev = unavailable
     const next = unavailable.includes(key) ? unavailable.filter((item) => item !== key) : [...unavailable, key]
     setUnavailable(next)
-    setToast(next.includes(key) ? `Blocked ${day} ${time} for solver.` : `Unblocked ${day} ${time}.`)
-    setTimeout(() => setToast(''), 3000)
 
     try {
-      await updateTeacherAvailability(getStoredUser()?.teacherId || 't-1', next)
+      const ok = await updateTeacherAvailability(getStoredUser()?.teacherId || 't-1', next)
+      if (!ok) {
+        setUnavailable(prev)
+        setToast('Failed to save availability update.')
+      } else {
+        setToast(next.includes(key) ? `Blocked ${day} ${time} for solver.` : `Unblocked ${day} ${time}.`)
+      }
     } catch (err) {
-      console.warn('Failed to update teacher availability:', err)
+      setUnavailable(prev)
+      setToast(err instanceof Error ? err.message : 'Failed to update teacher availability.')
     }
+    setTimeout(() => setToast(''), 3000)
   }
 
   const handleRescheduleBlock = (block: ScheduleBlock) => {
@@ -102,14 +119,34 @@ export function TeacherDashboard() {
     setTargetRoom(block.room)
     setTargetBatch(block.batch)
     setValidation('')
+    setValidationValid(null)
+    setModalOpen(true)
+  }
+
+  const openChangeRequest = () => {
+    setSelectedBlock(null)
+    setValidation('')
+    setValidationValid(null)
     setModalOpen(true)
   }
 
   const validate = async () => {
     setLoading(true)
-    const result = await validateReschedule(targetRoom, targetBatch, isThisWeekOnly)
-    setValidation(result.message)
-    setLoading(false)
+    try {
+      const result = await validateReschedule(
+        targetRoom,
+        targetBatch,
+        isThisWeekOnly,
+        selectedBlock?.day
+      )
+      setValidation(result.message)
+      setValidationValid(result.valid)
+    } catch (err: unknown) {
+      setValidation(err instanceof Error ? err.message : 'Constraint check failed.')
+      setValidationValid(false)
+    } finally {
+      setLoading(false)
+    }
   }
 
   const confirmReschedule = async () => {
@@ -120,8 +157,9 @@ export function TeacherDashboard() {
         targetBatch,
         isThisWeekOnly,
         day: selectedBlock?.day || 'Wednesday',
+        entryId: selectedBlock?.id,
       })
-      setModalOpen(false)
+      closeModal()
       setToast(
         res.message ||
           `Class reschedule recorded (${isThisWeekOnly ? 'This Week Only' : 'Permanent'}). Alert dispatched.`
@@ -146,7 +184,7 @@ export function TeacherDashboard() {
           title="Teaching Availability Matrix"
           body="Cross-department teaching schedule · Click empty boxes to toggle Blocked/Unavailable, or click assigned classes to reschedule"
           actions={
-            <Button tone="ember" size="sm" icon={RefreshCw} onClick={() => setModalOpen(true)}>
+            <Button tone="ember" size="sm" icon={RefreshCw} onClick={openChangeRequest}>
               Reschedule Class
             </Button>
           }
@@ -214,7 +252,7 @@ export function TeacherDashboard() {
                 Room and batch conflicts are checked in real-time. No change is published without pure constraint
                 validation.
               </p>
-              <Button tone="light" icon={Settings2} onClick={() => setModalOpen(true)}>
+              <Button tone="light" icon={Settings2} onClick={openChangeRequest}>
                 Open Change Request
               </Button>
             </Surface>
@@ -242,6 +280,7 @@ export function TeacherDashboard() {
             setRoom={setTargetRoom}
             setBatch={setTargetBatch}
             validation={validation}
+            validationValid={validationValid}
             loading={loading}
             onValidate={validate}
             onConfirm={confirmReschedule}

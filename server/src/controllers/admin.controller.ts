@@ -93,10 +93,10 @@ export class AdminController {
         WHERE department_id = ? OR is_shared = 1
       `).all(deptConfig.id) as RoomData[];
 
-      // Available teachers: faculty who teach in this department
+      // Available teachers: faculty who teach in this department (DISTINCT avoids duplicates for shared teachers)
       type TeacherQueryResult = TeacherRow & { shortCode: string; maxHoursPerDay: number; maxHoursPerWeek: number; unavailableSlots: string };
       const teachersRaw = db.prepare(`
-        SELECT t.id, t.name, t.short_code as shortCode, t.email, t.department, 
+        SELECT DISTINCT t.id, t.name, t.short_code as shortCode, t.email, t.department, 
                t.max_hours_per_day as maxHoursPerDay, t.max_hours_per_week as maxHoursPerWeek, 
                t.unavailable_slots as unavailableSlots, t.color 
         FROM teachers t
@@ -140,7 +140,7 @@ export class AdminController {
                 batch_id as batchId, subject_id as subjectId, teacher_id as teacherId, room_id as roomId,
                 duration_slots as durationSlots, is_locked as isLocked, department_id as departmentId
         FROM schedule_entries
-        WHERE department_id != ? AND is_locked = 1
+        WHERE (department_id IS NULL OR department_id != ?) AND is_locked = 1
       `).all(deptConfig.id) as ScheduleEntryData[];
 
       // Run pure algorithmic solver
@@ -250,15 +250,6 @@ export class AdminController {
               now
             );
           }
-        } else {
-          insertAlertStmt.run(
-            `alert_${crypto.randomUUID()}`,
-            'Live Timetable Published',
-            `Department schedule published by Head of Department at ${timeStr}. Shared faculty and lecture hall intervals locked college-wide.`,
-            teacherId,
-            'all',
-            now
-          );
         }
       });
 
@@ -311,6 +302,10 @@ export class AdminController {
   static clearSchedule(req: AuthenticatedRequest, res: Response): void {
     try {
       const targetDeptId = req.body.departmentId || req.user?.departmentId;
+      if (req.user?.role === 'ADMIN' && req.user.departmentId && targetDeptId && req.user.departmentId !== targetDeptId) {
+        res.status(403).json({ error: 'Cannot clear schedule for another department' });
+        return;
+      }
       if (targetDeptId) {
         db.prepare('DELETE FROM schedule_entries WHERE department_id = ? AND is_locked = 0').run(targetDeptId);
       } else {

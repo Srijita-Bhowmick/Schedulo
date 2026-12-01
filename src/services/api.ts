@@ -113,6 +113,7 @@ export interface HodDashboardData {
   workingDays: string[]
   startTime: string
   periodDurationMinutes: number
+  departments?: Array<{ id: string; name: string; code: string }>
   rooms: Array<{ id: string; roomNumber: string; capacity: number; building: string; isShared?: boolean }>
   faculty: Array<{ id: string; name: string; shortCode: string; department: string; isShared?: boolean }>
   batches: Array<{ id: string; name: string; semester: number; section: string; studentCount: number }>
@@ -128,6 +129,7 @@ export interface AuthPayload {
   role: Role
   mode: 'signin' | 'signup'
   name?: string
+  departmentId?: string
   departmentName?: string
   departmentCode?: string
   facultyJoinCode?: string
@@ -167,11 +169,26 @@ export const ROLE_META: Record<Role, RoleMeta> = {
 }
 
 // [M-29] Dynamic API base supporting VITE_API_BASE_URL for GitHub Pages and production backends
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string) || '/api'
+const configuredApiBase = (import.meta.env.VITE_API_BASE_URL as string) || ''
+const API_BASE = configuredApiBase || '/api'
 let activeAuthSession: (AuthSession & { isDemo?: boolean; name?: string }) | null = null
 let cachedBackendOnline: boolean | null = null
 
+function isStaticHostingWithoutBackend(): boolean {
+  if (configuredApiBase) return false
+  if (typeof window === 'undefined') return false
+  return (
+    window.location.hostname.endsWith('github.io') ||
+    window.location.pathname.toLowerCase().startsWith('/schedulo') ||
+    window.location.protocol === 'file:'
+  )
+}
+
 export async function checkBackendHealth(forceRefresh = false): Promise<boolean> {
+  if (isStaticHostingWithoutBackend()) {
+    cachedBackendOnline = false
+    return false
+  }
   if (cachedBackendOnline !== null && !forceRefresh) {
     return cachedBackendOnline
   }
@@ -338,6 +355,9 @@ export function computeLiveScheduleStatus(blocks: ScheduleBlock[]): {
 }
 
 export async function getDepartments(): Promise<{ collegeName: string; departments: DepartmentData[] }> {
+  if (isStaticHostingWithoutBackend() || cachedBackendOnline === false) {
+    return sandboxGetDepartments()
+  }
   try {
     const res = await fetch(`${API_BASE}/departments`)
     const contentType = res.headers.get('content-type') || ''
@@ -390,6 +410,7 @@ export async function createAuthSession(payload: AuthPayload): Promise<AuthSessi
         role: backendRole,
         name: payload.name || payload.username,
         batchId: payload.batchId,
+        departmentId: payload.departmentId,
         departmentName: payload.departmentName,
         departmentCode: payload.departmentCode,
         facultyJoinCode: payload.facultyJoinCode,
@@ -514,6 +535,58 @@ export async function verifyTwoFactor(code: string): Promise<boolean> {
   return false
 }
 
+function formatMinutesToHHMM(totalMins: number): string {
+  const hrs = Math.floor(totalMins / 60)
+  const mins = totalMins % 60
+  return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`
+}
+
+function mapBackendEntryToBlock(
+  e: any,
+  entitiesData: any,
+  defaultDept = 'Department',
+  defaultFaculty?: string
+): ScheduleBlock {
+  const periodTimes = ['09:00', '10:00', '11:00', '12:00', '14:00', '15:00']
+  const dayMap: Record<string, string> = {
+    Monday: 'Mon',
+    Tuesday: 'Tue',
+    Wednesday: 'Wed',
+    Thursday: 'Thu',
+    Friday: 'Fri',
+    Saturday: 'Sat',
+  }
+
+  const sub = entitiesData.subjects?.find((s: any) => s.id === e.subjectId)
+  const teacher = entitiesData.teachers?.find((t: any) => t.id === e.teacherId)
+  const room = entitiesData.rooms?.find((r: any) => r.id === e.roomId)
+  const batch = entitiesData.batches?.find((b: any) => b.id === e.batchId)
+  const duration = e.durationSlots || 1
+
+  const hasExactMinutes = typeof e.startMinute === 'number' && typeof e.endMinute === 'number' && e.startMinute > 0
+  const startHour = hasExactMinutes
+    ? formatMinutesToHHMM(e.startMinute)
+    : periodTimes[e.periodIndex] || '09:00'
+  const endHour = hasExactMinutes
+    ? formatMinutesToHHMM(e.endMinute)
+    : `${(parseInt(startHour.slice(0, 2), 10) + duration).toString().padStart(2, '0')}:${startHour.slice(3, 5)}`
+
+  return {
+    id: e.id,
+    code: sub?.code || (e.isRescheduled ? 'RESCHED' : 'CS501'),
+    subject: sub?.name || (e.isRescheduled ? 'Rescheduled Lecture' : 'Subject'),
+    faculty: teacher?.name || defaultFaculty || 'Faculty',
+    room: room?.roomNumber || 'Room 101',
+    batch: batch?.name || 'Batch',
+    department: batch?.department || defaultDept,
+    day: dayMap[e.day] || (e.day ? e.day.slice(0, 3) : 'Mon'),
+    start: startHour,
+    end: endHour,
+    status: e.isLocked ? 'live' : 'upcoming',
+    isDoubleBlock: duration >= 2 || (hasExactMinutes && e.endMinute - e.startMinute >= 100),
+  }
+}
+
 export async function getStudentDashboard(): Promise<StudentDashboardData> {
   const token = getStoredToken()
   if (isDemoToken(token)) {
@@ -541,54 +614,24 @@ export async function getStudentDashboard(): Promise<StudentDashboardData> {
     const alertsData = alertsRes.ok ? await alertsRes.json() : { alerts: [] }
     const deptData = deptRes.ok ? await deptRes.json() : { collegeName: 'Apex Institute of Technology & Science' }
 
-    const periodTimes = ['09:00', '10:00', '11:00', '12:00', '14:00', '15:00']
-    const dayMap: Record<string, string> = {
-      Monday: 'Mon',
-      Tuesday: 'Tue',
-      Wednesday: 'Wed',
-      Thursday: 'Thu',
-      Friday: 'Fri',
-      Saturday: 'Sat',
-    }
-
-    const blocks: ScheduleBlock[] = (schedData.entries || []).map((e: any) => {
-      const sub = entitiesData.subjects?.find((s: any) => s.id === e.subjectId)
-      const teacher = entitiesData.teachers?.find((t: any) => t.id === e.teacherId)
-      const room = entitiesData.rooms?.find((r: any) => r.id === e.roomId)
-      const batch = entitiesData.batches?.find((b: any) => b.id === e.batchId)
-      const startHour = periodTimes[e.periodIndex] || '09:00'
-      const duration = e.durationSlots || 1
-      const startHourNum = parseInt(startHour.slice(0, 2), 10)
-      const nextHour = `${startHourNum + duration}:00`
-
-      return {
-        id: e.id,
-        code: sub?.code || 'CS501',
-        subject: sub?.name || 'Subject',
-        faculty: teacher?.name || 'Faculty',
-        room: room?.roomNumber || 'Room 101',
-        batch: batch?.name || 'Batch',
-        department: batch?.department || 'Department',
-        day: dayMap[e.day] || e.day.slice(0, 3),
-        start: startHour,
-        end: nextHour,
-        status: e.isLocked ? 'live' : 'upcoming',
-        isDoubleBlock: duration >= 2,
-      }
-    })
+    const blocks: ScheduleBlock[] = (schedData.entries || []).map((e: any) =>
+      mapBackendEntryToBlock(e, entitiesData, 'Department')
+    )
 
     const userBatch = entitiesData.batches?.find((b: any) => b.id === userBatchId)
     const activeBatchName = userBatch?.name || (user?.batchId ? user.batchId : (entitiesData.batches?.[0]?.name || 'CSE-5A'))
     const userDept = userBatch?.department || user?.department || entitiesData.departments?.[0]?.name || 'Computer Science & Engineering'
-    const liveBlocks = userBatchId ? blocks.filter((b) => b.batch === activeBatchName) : blocks
-    const finalBlocks = liveBlocks.length > 0 ? liveBlocks : blocks
+    const finalBlocks = activeBatchName ? blocks.filter((b) => b.batch === activeBatchName) : blocks
 
     const mappedAlerts: LiveAlert[] = (alertsData.alerts || []).map((a: any) => ({
       id: a.id,
       kind: 'room',
       title: a.title,
       detail: a.message,
-      time: new Date(a.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      time: new Date(a.createdAt || a.created_at || Date.now()).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
     }))
 
     const { current, next, blocksWithStatus } = computeLiveScheduleStatus(finalBlocks)
@@ -647,28 +690,7 @@ export async function getTeacherDashboard(): Promise<TeacherDashboardData> {
 
     const blocks: ScheduleBlock[] = (schedData.entries || [])
       .filter((e: any) => e.teacherId === teacher?.id)
-      .map((e: any) => {
-        const sub = entitiesData.subjects?.find((s: any) => s.id === e.subjectId)
-        const room = entitiesData.rooms?.find((r: any) => r.id === e.roomId)
-        const batch = entitiesData.batches?.find((b: any) => b.id === e.batchId)
-        const startHour = periodTimes[e.periodIndex] || '09:00'
-        const duration = e.durationSlots || 1
-        const startHourNum = parseInt(startHour.slice(0, 2), 10)
-
-        return {
-          id: e.id,
-          code: sub?.code || 'CS501',
-          subject: sub?.name || 'Subject',
-          faculty: teacherName,
-          room: room?.roomNumber || 'Room 101',
-          batch: batch?.name || 'Batch',
-          department: batch?.department || 'Department',
-          day: dayMap[e.day] || e.day.slice(0, 3),
-          start: startHour,
-          end: `${startHourNum + duration}:00`,
-          isDoubleBlock: duration >= 2,
-        }
-      })
+      .map((e: any) => mapBackendEntryToBlock(e, entitiesData, 'Department', teacherName))
 
     const unavailable = (teacher?.unavailableSlots || []).map(
       (slot: any) => `${dayMap[slot.day] || slot.day.slice(0, 3)}-${periodTimes[slot.periodIndex] || '09:00'}`
@@ -683,10 +705,10 @@ export async function getTeacherDashboard(): Promise<TeacherDashboardData> {
       faculty: teacherName,
       collegeName: deptData.collegeName || 'Apex Institute of Technology & Science',
       departments: teacherDepts,
-      blocks: blocks.length > 0 ? blocks : fallbackWeeklyBlocks.filter((b) => b.faculty.includes(teacherName.split(' ')[0])),
+      blocks,
       batches: entitiesData.batches?.map((b: any) => b.name) || ['CSE-5A', 'IT-5A'],
       rooms: entitiesData.rooms?.map((r: any) => r.roomNumber) || ['Room 101', 'Room 102', 'Room 201', 'Room 202'],
-      unavailable: unavailable.length > 0 ? unavailable : ['Mon-09:00', 'Fri-15:00'],
+      unavailable,
     }
   }
 
@@ -725,50 +747,44 @@ export async function getHodDashboard(): Promise<HodDashboardData> {
       }
     } catch {}
 
+    const rawDeptRow = (data.departments || []).find((d: any) => d.id === userDeptId)
     const hodDept = (deptData.departments || []).find(
       (d: any) => d.id === userDeptId || d.code === userDeptId.replace('dept-', '').toUpperCase()
     ) || deptData.departments?.[0] || {
-      name: user?.department || 'Computer Science & Engineering',
-      code: userDeptId.replace('dept-', '').toUpperCase() || 'CSE',
+      id: userDeptId,
+      name: rawDeptRow?.name || user?.department || 'Computer Science & Engineering',
+      code: rawDeptRow?.code || userDeptId.replace('dept-', '').toUpperCase() || 'CSE',
       facultyJoinCode,
     }
 
-    const periodTimes = ['09:00', '10:00', '11:00', '12:00', '14:00', '15:00']
-    const dayMap: Record<string, string> = {
-      Monday: 'Mon',
-      Tuesday: 'Tue',
-      Wednesday: 'Wed',
-      Thursday: 'Thu',
-      Friday: 'Fri',
-      Saturday: 'Sat',
+    let parsedDeptDays: string[] = data.config?.workingDays || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
+    if (rawDeptRow?.working_days) {
+      try {
+        const parsed = JSON.parse(rawDeptRow.working_days)
+        if (Array.isArray(parsed)) parsedDeptDays = parsed
+      } catch {}
     }
 
     const blocks: ScheduleBlock[] = (schedData.entries || [])
       .filter((e: any) => !e.departmentId || e.departmentId === userDeptId || e.departmentId === hodDept.id)
-      .map((e: any) => {
-        const sub = data.subjects?.find((s: any) => s.id === e.subjectId)
-        const teacher = data.teachers?.find((t: any) => t.id === e.teacherId)
-        const room = data.rooms?.find((r: any) => r.id === e.roomId)
-        const batch = data.batches?.find((b: any) => b.id === e.batchId)
-        const startHour = periodTimes[e.periodIndex] || '09:00'
-        const duration = e.durationSlots || 1
-        const startHourNum = parseInt(startHour.slice(0, 2), 10)
+      .map((e: any) => mapBackendEntryToBlock(e, data, hodDept.name))
 
-        return {
-          id: e.id,
-          code: sub?.code || 'CS501',
-          subject: sub?.name || 'Subject',
-          faculty: teacher?.name || 'Faculty',
-          room: room?.roomNumber || 'Room 101',
-          batch: batch?.name || 'Batch',
-          department: batch?.department || hodDept.name,
-          day: dayMap[e.day] || e.day.slice(0, 3),
-          start: startHour,
-          end: `${startHourNum + duration}:00`,
-          status: e.isLocked ? 'live' : 'upcoming',
-          isDoubleBlock: duration >= 2,
-        }
-      })
+    const scopedRooms = (data.rooms || []).filter(
+      (r: any) => !r.departmentId || r.departmentId === userDeptId || r.isShared
+    )
+    const scopedFaculty = (data.teachers || []).filter(
+      (t: any) =>
+        (Array.isArray(t.departmentIds) && t.departmentIds.includes(userDeptId)) ||
+        t.department === hodDept.name ||
+        (typeof t.department === 'string' && t.department.includes(hodDept.code))
+    )
+    const finalFaculty = scopedFaculty.length > 0 ? scopedFaculty : (data.teachers || [])
+    const scopedBatches = (data.batches || []).filter(
+      (b: any) => !b.departmentId || b.departmentId === userDeptId || b.department === hodDept.name
+    )
+    const scopedSubjects = (data.subjects || []).filter(
+      (s: any) => !s.departmentId || s.departmentId === userDeptId
+    )
 
     return {
       role: 'hod',
@@ -776,31 +792,36 @@ export async function getHodDashboard(): Promise<HodDashboardData> {
       departmentCode: hodDept.code,
       facultyJoinCode: facultyJoinCode || hodDept.facultyJoinCode || `${hodDept.code}-FAC-2026`,
       collegeName: deptData.collegeName || 'Apex Institute of Technology & Science',
-      workingDays: data.config?.workingDays || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
-      startTime: data.config?.startTime || '09:00',
-      periodDurationMinutes: data.config?.periodDurationMinutes || 50,
-      rooms: (data.rooms || []).map((r: any) => ({
+      workingDays: parsedDeptDays,
+      startTime: rawDeptRow?.day_start_time || data.config?.startTime || '09:00',
+      periodDurationMinutes: rawDeptRow?.period_duration_mins || data.config?.periodDurationMinutes || 60,
+      departments: (deptData.departments || []).map((d: any) => ({
+        id: d.id,
+        name: d.name,
+        code: d.code,
+      })),
+      rooms: scopedRooms.map((r: any) => ({
         id: r.id,
         roomNumber: r.roomNumber,
         capacity: r.capacity,
         building: r.building || 'Academic Block',
         isShared: Boolean(r.isShared),
       })),
-      faculty: (data.teachers || []).map((t: any) => ({
+      faculty: finalFaculty.map((t: any) => ({
         id: t.id,
         name: t.name,
         shortCode: t.shortCode,
         department: t.department || hodDept.name,
         isShared: Boolean(t.isShared),
       })),
-      batches: (data.batches || []).map((b: any) => ({
+      batches: scopedBatches.map((b: any) => ({
         id: b.id,
         name: b.name,
         semester: b.semester,
         section: b.section || 'A',
         studentCount: b.studentCount,
       })),
-      subjects: (data.subjects || []).map((s: any) => {
+      subjects: scopedSubjects.map((s: any) => {
         const t = data.teachers?.find((teacher: any) => teacher.id === s.assignedTeacherId)
         return {
           id: s.id,
@@ -808,11 +829,11 @@ export async function getHodDashboard(): Promise<HodDashboardData> {
           name: s.name,
           hours: s.weeklyHours,
           teacher: t?.name || 'Assigned Professor',
-          isDoubleBlock: Boolean(s.durationSlots && s.durationSlots >= 2),
+          isDoubleBlock: Boolean(s.allowTwoHourBlock || s.isDoubleBlock || (s.durationSlots && s.durationSlots >= 2)),
         }
       }),
       lastRun: { time: 'Today', duration: '24ms', backtracks: 0 },
-      blocks: blocks.length > 0 ? blocks : fallbackWeeklyBlocks,
+      blocks,
     }
   }
 
@@ -874,10 +895,16 @@ export async function runDeterministicSolver(): Promise<SolverResult> {
   throw new Error(data.message || 'Solver execution failed')
 }
 
-export async function validateReschedule(targetRoom: string, targetBatch: string, isThisWeekOnly = true): Promise<{ valid: boolean; message: string }> {
+export async function validateReschedule(
+  targetRoom: string,
+  targetBatch: string,
+  isThisWeekOnly = true,
+  day?: string,
+  periodIndex?: number
+): Promise<{ valid: boolean; message: string }> {
   const token = getStoredToken()
   if (isDemoToken(token)) {
-    return sandboxValidateReschedule(targetRoom, targetBatch, isThisWeekOnly)
+    return sandboxValidateReschedule(targetRoom, targetBatch, isThisWeekOnly, day)
   }
   const res = await fetch(`${API_BASE}/teacher/reschedule`, {
     method: 'POST',
@@ -888,6 +915,8 @@ export async function validateReschedule(targetRoom: string, targetBatch: string
     body: JSON.stringify({
       targetRoom,
       targetBatch,
+      day: day || 'Wednesday',
+      periodIndex: periodIndex !== undefined ? periodIndex : 5,
       commit: false,
       isThisWeekOnly,
     }),
@@ -971,6 +1000,7 @@ export async function commitReschedule(params: {
   day?: string;
   periodIndex?: number;
   isThisWeekOnly?: boolean;
+  entryId?: string;
 }): Promise<{ valid: boolean; message: string; alert?: any }> {
   const token = getStoredToken()
   if (isDemoToken(token)) return sandboxCommitReschedule(params)
@@ -984,8 +1014,9 @@ export async function commitReschedule(params: {
       targetRoom: params.targetRoom,
       targetBatch: params.targetBatch,
       day: params.day || 'Wednesday',
-      periodIndex: params.periodIndex !== undefined ? params.periodIndex : 2,
+      periodIndex: params.periodIndex !== undefined ? params.periodIndex : 5,
       isThisWeekOnly: params.isThisWeekOnly !== undefined ? params.isThisWeekOnly : true,
+      entryId: params.entryId,
       commit: true,
     }),
   })

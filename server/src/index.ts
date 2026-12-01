@@ -85,13 +85,19 @@ app.get('/api/departments', (req: Request, res: Response) => {
         name: d.name,
         code: d.code,
         batches: batches
-          .filter((b: any) => b.department === d.name || b.department === d.code || b.department.includes(d.code))
+          .filter(
+            (b: any) =>
+              b.department_id === d.id ||
+              b.department === d.name ||
+              b.department === d.code ||
+              (typeof b.department === 'string' && b.department.includes(d.code))
+          )
           .map((b: any) => ({
             id: b.id,
             name: b.name,
             semester: b.semester,
-            section: b.name.includes('-') ? b.name.split('-')[1] : 'A',
-            studentCount: b.studentCount,
+            section: b.section || (b.name.includes('-') ? b.name.split('-')[1] : 'A'),
+            studentCount: b.student_count ?? b.studentCount ?? 60,
           })),
       })),
     });
@@ -109,7 +115,19 @@ app.post('/api/departments', authenticateToken, requireRole('ADMIN'), (req: Requ
     }
     const cleanCode = code.toUpperCase().trim();
     const id = `dept-${cleanCode.toLowerCase()}`;
-    db.prepare('INSERT OR REPLACE INTO departments (id, name, code) VALUES (?, ?, ?)').run(id, name.trim(), cleanCode);
+    const existing = db.prepare('SELECT id FROM departments WHERE id = ? OR UPPER(code) = ?').get(id, cleanCode);
+    if (existing) {
+      res.status(409).json({ error: `Department with code '${cleanCode}' already exists.` });
+      return;
+    }
+    const joinCode = `${cleanCode}-FAC-${Math.floor(100 + Math.random() * 900)}`;
+    const workingDaysJson = JSON.stringify(
+      Array.isArray(workingDays) ? workingDays : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
+    );
+    db.prepare(`
+      INSERT INTO departments (id, name, code, faculty_join_code, working_days, day_start_time)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(id, name.trim(), cleanCode, joinCode, workingDaysJson, startTime || '09:00');
 
     if (collegeName) {
       try {
@@ -118,9 +136,9 @@ app.post('/api/departments', authenticateToken, requireRole('ADMIN'), (req: Requ
     }
     res.json({
       id,
-      name,
+      name: name.trim(),
       code: cleanCode,
-      facultyJoinCode: `${cleanCode}-FAC-2026`,
+      facultyJoinCode: joinCode,
       message: 'Department registered successfully',
     });
   } catch (err: any) {

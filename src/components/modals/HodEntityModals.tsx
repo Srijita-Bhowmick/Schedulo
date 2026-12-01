@@ -151,20 +151,32 @@ export function AddFacultyModal({
 
 export function ShareFacultyModal({
   faculty,
+  departments = [],
+  currentDepartmentCode,
   onClose,
   onSubmit,
 }: {
   faculty: Array<{ id: string; name: string; shortCode: string }>
+  departments?: Array<{ id: string; name: string; code: string }>
+  currentDepartmentCode?: string
   onClose: () => void
   onSubmit: (teacherId: string, targetDeptId: string) => void
 }) {
+  const otherDepartments = departments.filter(
+    (d) => !currentDepartmentCode || d.code.toUpperCase() !== currentDepartmentCode.toUpperCase()
+  )
+  const targetOptions =
+    otherDepartments.length > 0
+      ? otherDepartments
+      : [{ id: 'dept-ece', name: 'Electronics & Communication Engineering', code: 'ECE' }]
+
   const [shareTeacherId, setShareTeacherId] = useState(faculty[0]?.id || '')
-  const [shareDeptId, setShareDeptId] = useState('dept-it')
+  const [shareDeptId, setShareDeptId] = useState(targetOptions[0]?.id || 'dept-ece')
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const teacherId = shareTeacherId || faculty[0]?.id
-    if (!teacherId) return
+    if (!teacherId || !shareDeptId) return
     onSubmit(teacherId, shareDeptId)
   }
 
@@ -195,8 +207,11 @@ export function ShareFacultyModal({
           value={shareDeptId}
           onChange={(e) => setShareDeptId(e.target.value)}
         >
-          <option value="dept-ece">Electronics & Communication (ECE)</option>
-          <option value="dept-it">Information Technology (IT)</option>
+          {targetOptions.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name} ({d.code})
+            </option>
+          ))}
         </SelectField>
         <p style={{ fontSize: 11, color: '#C7E3F7', margin: 0 }}>
           The deterministic solver will synchronize minute-interval availability college-wide for this professor.

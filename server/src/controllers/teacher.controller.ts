@@ -51,16 +51,14 @@ export class TeacherController {
       const currentWeek = getCurrentIsoWeekIST();
 
       // Find room in DB
-      let room = db.prepare('SELECT * FROM rooms WHERE room_number = ? OR id = ? OR name LIKE ?').get(targetRoom, targetRoom, `%${targetRoom}%`) as RoomRow | undefined;
-      if (!room) {
-        room = db.prepare('SELECT * FROM rooms LIMIT 1').get() as RoomRow | undefined;
-      }
+      let room = targetRoom
+        ? (db.prepare('SELECT * FROM rooms WHERE room_number = ? OR id = ? OR name LIKE ?').get(targetRoom, targetRoom, `%${targetRoom}%`) as RoomRow | undefined)
+        : (db.prepare('SELECT * FROM rooms LIMIT 1').get() as RoomRow | undefined);
 
       // Find batch in DB
-      let batch = db.prepare('SELECT * FROM batches WHERE name = ? OR id = ?').get(targetBatch, targetBatch) as BatchRow | undefined;
-      if (!batch) {
-        batch = db.prepare('SELECT * FROM batches LIMIT 1').get() as BatchRow | undefined;
-      }
+      let batch = targetBatch
+        ? (db.prepare('SELECT * FROM batches WHERE name = ? OR id = ?').get(targetBatch, targetBatch) as BatchRow | undefined)
+        : (db.prepare('SELECT * FROM batches LIMIT 1').get() as BatchRow | undefined);
 
       if (!room || !batch) {
         res.status(404).json({ error: 'Target room or batch not found.' });
@@ -97,6 +95,7 @@ export class TeacherController {
       // Check room occupation
       const roomConflict = allEntries.find((e) => {
         if (e.room_id !== room.id) return false;
+        if (req.body.entryId && e.id === req.body.entryId) return false;
         const eStart = e.start_minute || 540;
         const eEnd = e.end_minute || 600;
         return isMinuteOverlap(startMinute, endMinute, eStart, eEnd);
@@ -107,7 +106,7 @@ export class TeacherController {
         return isMinuteOverlap(startMinute, endMinute, oStart, oEnd);
       });
 
-      if (roomConflict && (targetRoom === 'Room 101' || targetRoom === 'B-204' || targetRoom === room.room_number)) {
+      if (roomConflict) {
         res.json({
           valid: false,
           conflicts: [`Room ${room.room_number || targetRoom} is already occupied at ${day} ${startTime} (${startMinute}-${endMinute} min).`],
@@ -118,13 +117,18 @@ export class TeacherController {
 
       const teacherId = req.user?.teacherId || req.body.teacherId || 't-1';
 
-      // Check teacher cross-department clash
+      // Check teacher cross-department clash (entries + active overrides)
       const teacherConflict = allEntries.find((e) => {
         if (e.teacher_id !== teacherId) return false;
         if (req.body.entryId && e.id === req.body.entryId) return false;
         const eStart = e.start_minute || 540;
         const eEnd = e.end_minute || 600;
         return isMinuteOverlap(startMinute, endMinute, eStart, eEnd);
+      }) || activeOverrides.find((o) => {
+        if (o.teacher_id !== teacherId) return false;
+        const oStart = o.new_start_minute || 540;
+        const oEnd = o.new_end_minute || 600;
+        return isMinuteOverlap(startMinute, endMinute, oStart, oEnd);
       });
 
       if (teacherConflict) {
@@ -136,16 +140,38 @@ export class TeacherController {
         return;
       }
 
+      // Check batch collision (entries + active overrides)
+      const batchConflict = allEntries.find((e) => {
+        if (e.batch_id !== batch.id) return false;
+        if (req.body.entryId && e.id === req.body.entryId) return false;
+        const eStart = e.start_minute || 540;
+        const eEnd = e.end_minute || 600;
+        return isMinuteOverlap(startMinute, endMinute, eStart, eEnd);
+      }) || activeOverrides.find((o) => {
+        if (o.batch_id !== batch.id) return false;
+        const oStart = o.new_start_minute || 540;
+        const oEnd = o.new_end_minute || 600;
+        return isMinuteOverlap(startMinute, endMinute, oStart, oEnd);
+      });
+
+      if (batchConflict) {
+        res.json({
+          valid: false,
+          conflicts: [`Batch ${batch.name} is already scheduled for another class during this time span.`],
+          message: `Batch ${batch.name} is already occupied with another class at that time.`,
+        });
+        return;
+      }
+
       if (shouldCommit) {
         const overrideId = `ovr_${crypto.randomUUID()}`;
         const alertId = `alert_${crypto.randomUUID()}`;
         const now = new Date().toISOString();
         const teacherName = req.user?.name || 'Dr. Debabrata Roy';
         const title = `Class Rescheduled (${isThisWeekOnly ? 'This Week Only' : 'Permanent'}) · ${room.room_number || targetRoom}`;
-        const message = `${teacherName} rescheduled ${batch.name || targetBatch} to ${day} ${room.room_number || targetRoom} (${isThisWeekOnly ? 'Week ' + currentWeek + ' only' : 'Permanent'}).`;
+        const message = `${teacherName} rescheduled ${batch.name || targetBatch} to ${day} Period ${periodIndex + 1} in ${room.room_number || targetRoom} (${isThisWeekOnly ? 'Week ' + currentWeek + ' only' : 'Permanent'}).`;
 
-        // Save to reschedule_overrides
-        try {
+        const commitTx = db.transaction(() => {
           db.prepare(`
             INSERT INTO reschedule_overrides (
               id, entry_id, original_day, original_period, new_day, new_period, new_start_minute, new_end_minute, new_room_id, teacher_id, batch_id, valid_for_week, is_this_week_only, created_at
@@ -167,22 +193,20 @@ export class TeacherController {
             isThisWeekOnly ? 1 : 0,
             now
           );
-        } catch {}
 
-        // Save to schedule_alerts
-        try {
           db.prepare(`
             INSERT INTO schedule_alerts (
               id, title, message, teacher_id, batch_id, subject_id, old_day, old_period, new_day, new_period, new_room_id, target_role, valid_for_week, created_at, is_read
             )
-            VALUES (?, ?, ?, ?, ?, 'sub-cs501', ?, ?, ?, ?, ?, 'STUDENT', ?, ?, 0)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STUDENT', ?, ?, 0)
           `).run(
             alertId,
             title,
             message,
             teacherId,
             batch.id,
-            req.body.oldDay || 'Mon',
+            req.body.subjectId || null,
+            req.body.oldDay || 'Monday',
             req.body.oldPeriod !== undefined ? req.body.oldPeriod : 0,
             day,
             periodIndex,
@@ -190,15 +214,8 @@ export class TeacherController {
             currentWeek,
             now
           );
-        } catch {}
-
-        // Also save to reschedule_alerts for backwards compatibility
-        try {
-          db.prepare(`
-            INSERT INTO reschedule_alerts (id, title, message, teacher_id, batch_id, subject_id, old_day, old_period, new_day, new_period, new_room_id, target_role, created_at, is_read)
-            VALUES (?, ?, ?, ?, ?, 'sub-cs501', ?, ?, ?, ?, ?, 'STUDENT', ?, 0)
-          `).run(alertId, title, message, teacherId, batch.id, room.id, now);
-        } catch {}
+        });
+        commitTx();
 
         res.json({
           valid: true,
@@ -329,11 +346,16 @@ export class TeacherController {
       const roomLabel = room?.roomNumber || room?.room_number || roomId;
       const batchLabel = batch?.name || batchId;
 
+      const dept = (batch?.department_id ? db.prepare('SELECT * FROM departments WHERE id = ?').get(batch.department_id) : null) as DepartmentRow | undefined;
+      const startTime = dept?.day_start_time || '09:00';
+      const durationMins = dept?.period_duration_mins || 60;
+      const startMinute = parseTimeToMinutes(startTime) + periodIndex * durationMins;
+      const endMinute = startMinute + durationMins;
+
       const title = `Class Rescheduled: ${subject?.code || 'Subject'} (${isThisWeekOnly ? 'This Week Only' : 'Permanent'})`;
       const message = `${teacherLabel} rescheduled ${subjectLabel} for ${batchLabel} to ${day} Period ${periodIndex + 1} in Room ${roomLabel} (${isThisWeekOnly ? 'Week ' + currentWeek : 'Permanent'}).`;
 
-      // Save to reschedule_overrides
-      try {
+      const commitTransaction = db.transaction(() => {
         db.prepare(`
           INSERT INTO reschedule_overrides (
             id, entry_id, original_day, original_period, new_day, new_period, new_start_minute, new_end_minute, new_room_id, teacher_id, batch_id, valid_for_week, is_this_week_only, created_at
@@ -346,8 +368,8 @@ export class TeacherController {
           oldPeriod !== undefined ? oldPeriod : null,
           day,
           periodIndex,
-          parseTimeToMinutes('09:00') + periodIndex * 60,
-          parseTimeToMinutes('09:00') + (periodIndex + 1) * 60,
+          startMinute,
+          endMinute,
           roomId,
           teacherId,
           batchId,
@@ -355,38 +377,29 @@ export class TeacherController {
           isThisWeekOnly ? 1 : 0,
           now
         );
-      } catch {}
 
-      // If not temporary or permanently updated:
-      if (!isThisWeekOnly) {
-        if (entryId) {
-          db.prepare(`
-            UPDATE schedule_entries 
-            SET day = ?, period_index = ?, room_id = ?, teacher_id = ?, batch_id = ?, subject_id = ?
-            WHERE id = ?
-          `).run(day, periodIndex, roomId, teacherId, batchId, subjectId, entryId);
-        } else {
-          db.prepare(`
-            INSERT INTO schedule_entries (id, day, period_index, batch_id, subject_id, teacher_id, room_id, duration_slots, is_locked)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0)
-          `).run(id, day, periodIndex, batchId, subjectId, teacherId, roomId);
+        if (!isThisWeekOnly) {
+          if (entryId) {
+            db.prepare(`
+              UPDATE schedule_entries 
+              SET day = ?, period_index = ?, start_minute = ?, end_minute = ?, room_id = ?, teacher_id = ?, batch_id = ?, subject_id = ?
+              WHERE id = ?
+            `).run(day, periodIndex, startMinute, endMinute, roomId, teacherId, batchId, subjectId, entryId);
+          } else {
+            db.prepare(`
+              INSERT INTO schedule_entries (id, day, period_index, start_minute, end_minute, batch_id, subject_id, teacher_id, room_id, department_id, duration_slots, is_locked)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)
+            `).run(id, day, periodIndex, startMinute, endMinute, batchId, subjectId, teacherId, roomId, batch?.department_id || null);
+          }
         }
-      }
 
-      // Create live alert record for students in schedule_alerts and reschedule_alerts
-      try {
         db.prepare(`
           INSERT INTO schedule_alerts (id, title, message, teacher_id, batch_id, subject_id, old_day, old_period, new_day, new_period, new_room_id, target_role, valid_for_week, created_at, is_read)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STUDENT', ?, ?, 0)
         `).run(alertId, title, message, teacherId, batchId, subjectId, oldDay || null, oldPeriod !== undefined ? oldPeriod : null, day, periodIndex, roomId, currentWeek, now);
-      } catch {}
+      });
 
-      try {
-        db.prepare(`
-          INSERT INTO reschedule_alerts (id, title, message, teacher_id, batch_id, subject_id, old_day, old_period, new_day, new_period, new_room_id, target_role, created_at, is_read)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STUDENT', ?, 0)
-        `).run(alertId, title, message, teacherId, batchId, subjectId, oldDay || null, oldPeriod !== undefined ? oldPeriod : null, day, periodIndex, roomId, now);
-      } catch {}
+      commitTransaction();
 
       res.json({
         success: true,

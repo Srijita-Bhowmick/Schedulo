@@ -44,6 +44,11 @@ export const TIME_PERIODS: TimePeriod[] = [
   { id: '15:00', label: '15:00', end: '16:00', period: 'P6', isLunch: false },
 ]
 
+const toMins = (hhmm: string): number => {
+  const [h, m] = (hhmm || '09:00').split(':').map((v) => parseInt(v, 10))
+  return (h || 0) * 60 + (m || 0)
+}
+
 export function WeeklyBoxMatrix({
   blocks,
   mode,
@@ -102,7 +107,20 @@ export function WeeklyBoxMatrix({
               activeDays.map((day) => {
                 const key = `${day}-${time}`
                 const isBlocked = unavailableSlots.includes(key)
-                const block = blocks.find((b) => b.day === day && b.start === time)
+                const slotStartMin = toMins(time)
+                const slotEndMin = toMins(end)
+                const exactBlock = blocks.find(
+                  (b) =>
+                    b.day === day &&
+                    (b.start === time || (toMins(b.start) >= slotStartMin && toMins(b.start) < slotEndMin))
+                )
+                const continuationBlock = !exactBlock
+                  ? blocks.find(
+                      (b) => b.day === day && toMins(b.start) < slotStartMin && toMins(b.end) > slotStartMin
+                    )
+                  : undefined
+                const block = exactBlock || continuationBlock
+                const isContinuation = Boolean(!exactBlock && continuationBlock)
                 const isLive =
                   block?.status === 'live' || (activeSlot.day === day && activeSlot.time === time && Boolean(block))
                 const isClash = block?.status === 'clash'
@@ -127,14 +145,15 @@ export function WeeklyBoxMatrix({
                   )
                 }
 
-                // 2. Scheduled Class Box
+                // 2. Scheduled Class Box (including 2-hour continuation span)
                 if (block) {
-                  const subLabel =
-                    secondaryLabel === 'batch'
-                      ? block.batch
-                      : secondaryLabel === 'both'
-                      ? `${block.batch} · ${block.faculty.split(' ').slice(-1)[0]}`
-                      : block.faculty
+                  const subLabel = isContinuation
+                    ? '2-HR THEORY BLOCK (CONT.)'
+                    : secondaryLabel === 'batch'
+                    ? block.batch
+                    : secondaryLabel === 'both'
+                    ? `${block.batch} · ${block.faculty.split(' ').slice(-1)[0]}`
+                    : block.faculty
 
                   return (
                     <div
@@ -255,7 +274,13 @@ export function ClassDetailModal({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal class-detail-modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Class Slot Details"
+        className="modal class-detail-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal__header">
           <div>
             <div className="flex items-center gap-2 mb-1">

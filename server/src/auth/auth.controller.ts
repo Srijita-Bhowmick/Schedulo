@@ -52,6 +52,7 @@ export class AuthController {
       }
 
       const userId = `usr_${crypto.randomUUID()}`;
+      const resolvedTeacherId = teacherId || (userRole === 'TEACHER' ? `t_${userId.slice(4, 12)}` : null);
       let assignedDeptId: string | null = null;
       let generatedJoinCode: string | null = null;
 
@@ -61,14 +62,32 @@ export class AuthController {
         if (departmentName && departmentCode) {
           const cleanCode = departmentCode.toUpperCase().trim();
           assignedDeptId = `dept-${cleanCode.toLowerCase()}`;
+
+          const existingDept = db
+            .prepare('SELECT id FROM departments WHERE id = ? OR UPPER(code) = ?')
+            .get(assignedDeptId, cleanCode) as { id: string } | undefined;
+
+          if (existingDept) {
+            res.status(409).json({
+              error: `Department with code '${cleanCode}' already exists. Please use a unique department code.`,
+            });
+            return;
+          }
+
           generatedJoinCode = `${cleanCode}-FAC-${Math.floor(100 + Math.random() * 900)}`;
 
-          const workingDaysJson = JSON.stringify(
-            workingDays || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
-          );
+          let workingDaysList: string[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+          if (Array.isArray(workingDays)) {
+            workingDaysList = workingDays;
+          } else if (typeof workingDays === 'string') {
+            workingDaysList = workingDays.toLowerCase().includes('saturday')
+              ? ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+              : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+          }
+          const workingDaysJson = JSON.stringify(workingDaysList);
 
           db.prepare(`
-            INSERT OR REPLACE INTO departments (
+            INSERT INTO departments (
               id, name, code, hod_user_id, faculty_join_code, working_days, day_start_time, period_duration_mins, periods_per_day
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -79,7 +98,7 @@ export class AuthController {
             userId,
             generatedJoinCode,
             workingDaysJson,
-            dayStartTime || '09:00',
+            dayStartTime || req.body.startTime || '09:00',
             periodDurationMins || 60,
             periodsPerDay || 6
           );
@@ -111,8 +130,8 @@ export class AuthController {
 
         assignedDeptId = dept.id;
 
-        // Auto-create teacher record if not already existing
-        const tId = teacherId || `t_${crypto.randomUUID().slice(0, 8)}`;
+        // Auto-create teacher record linked with exact resolvedTeacherId stored on users
+        const tId = resolvedTeacherId!;
         const shortCode = userName
           .split(' ')
           .map((n: string) => n[0])
@@ -158,7 +177,7 @@ export class AuthController {
         userName.trim(),
         secret,
         isVerifiedInitially,
-        teacherId || (userRole === 'TEACHER' ? `t_${userId.slice(4, 12)}` : null),
+        resolvedTeacherId,
         batchId || null,
         assignedDeptId,
         now

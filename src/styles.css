@@ -401,10 +401,11 @@ button { cursor: pointer; }
     linear-gradient(180deg, var(--midnight-deep) 0%, var(--midnight) 100%);
   color: var(--pearl);
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 84px 24px 36px;
 }
 .auth-page::before {
   content: '';
@@ -433,13 +434,13 @@ button { cursor: pointer; }
 .auth-card {
   min-height: 610px;
   position: relative;
+  display: grid;
   transform-style: preserve-3d;
   transition: transform 0.75s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .auth-card.is-flipped { transform: rotateY(180deg); }
 .auth-face {
-  position: absolute;
-  inset: 0;
+  grid-area: 1 / 1;
   backface-visibility: hidden;
   padding: clamp(26px, 5vw, 40px);
   background: rgba(14, 48, 53, 0.78);
@@ -1834,11 +1835,69 @@ button { cursor: pointer; }
 }
 
 /* Light Surfaces (Soft Pearl Workspace & White Cards) */
+.dashboard-app.theme-light .topbar .text-link {
+  color: #092327;
+}
 .dashboard-app.theme-light .dashboard-header h2,
 .dashboard-app.theme-light .topbar h1,
 .dashboard-app.theme-light .card-heading h3,
-.dashboard-app.theme-light strong {
+.dashboard-app.theme-light .surface:not(.surface--dark) strong {
   color: #092327 !important;
+}
+.dashboard-app.theme-light .surface--dark strong {
+  color: #F4F6F8;
+}
+.dashboard-app.theme-light .surface--dark .solver-stat strong {
+  color: var(--mist);
+}
+.dashboard-app.theme-light .box-tile--live .box-tile__title {
+  color: #ffffff !important;
+}
+.dashboard-app.theme-light .box-tile--live .box-tile__code {
+  color: #90C2E7 !important;
+}
+.dashboard-app.theme-light .box-tile--live .box-tile__bottom {
+  color: #C7E3F7 !important;
+}
+.dashboard-app.theme-light .schedule-alert {
+  background: rgba(224, 109, 83, 0.14);
+  border-color: rgba(194, 65, 39, 0.45);
+}
+.dashboard-app.theme-light .schedule-alert strong {
+  color: #092327 !important;
+}
+.dashboard-app.theme-light .schedule-alert p {
+  color: #7C2312 !important;
+}
+.alert-card-time {
+  color: #C7E3F7;
+}
+.alert-card-detail {
+  color: #F4F6F8;
+}
+.dashboard-app.theme-light .alert-card-time {
+  color: #1B3B42 !important;
+}
+.dashboard-app.theme-light .alert-card-detail {
+  color: #092327 !important;
+}
+.box-tile--blocked .empty-subtext {
+  color: #C7E3F7;
+  opacity: 0.85;
+}
+@media (max-width: 960px) {
+  .dashboard-grid,
+  .dashboard-grid--admin,
+  .teacher-grid {
+    grid-template-columns: 1fr;
+  }
+  .topbar {
+    height: auto;
+    min-height: 76px;
+    padding: 12px 20px;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
 }
 .dashboard-app.theme-light .dashboard-header p,
 .dashboard-app.theme-light .card-heading p,

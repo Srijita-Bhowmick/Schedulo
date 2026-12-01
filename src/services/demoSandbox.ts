@@ -502,6 +502,7 @@ export function sandboxGetHodDashboard(): HodDashboardData {
     workingDays: state.workingDays,
     startTime: state.startTime,
     periodDurationMinutes: state.periodDurationMinutes,
+    departments: state.departments.map((d) => ({ id: d.id, name: d.name, code: d.code })),
     rooms: state.rooms.map((r) => ({
       id: r.id,
       roomNumber: r.roomNumber,
@@ -777,21 +778,23 @@ export function sandboxUpdateTeacherAvailability(teacherId: string, unavailableS
 export function sandboxValidateReschedule(
   targetRoom: string,
   targetBatch: string,
-  isThisWeekOnly = true
+  isThisWeekOnly = true,
+  day?: string
 ): { valid: boolean; message: string } {
   const state = loadState()
+  const targetDay = (day || 'Wed').slice(0, 3)
   const conflict = state.blocks.find(
-    (b) => b.day === 'Wed' && b.start === '14:00' && (b.room === targetRoom || b.batch === targetBatch)
+    (b) => b.day === targetDay && b.start === '14:00' && (b.room === targetRoom || b.batch === targetBatch)
   )
   if (conflict) {
     return {
       valid: false,
-      message: `Interval collision detected on Wed 14:00 with ${conflict.code} (${conflict.room}, ${conflict.batch}).`,
+      message: `Interval collision detected on ${targetDay} 14:00 with ${conflict.code} (${conflict.room}, ${conflict.batch}).`,
     }
   }
   return {
     valid: true,
-    message: `${targetRoom} and ${targetBatch} are verified conflict-free for Wed 14:00 (${
+    message: `${targetRoom} and ${targetBatch} are verified conflict-free for ${targetDay} 14:00 (${
       isThisWeekOnly ? 'This Week Only' : 'Permanent'
     }).`,
   }
@@ -802,33 +805,43 @@ export function sandboxCommitReschedule(params: {
   targetBatch: string
   day?: string
   isThisWeekOnly?: boolean
+  entryId?: string
 }): { valid: boolean; message: string; alert?: LiveAlert } {
   const state = loadState()
   const day = (params.day || 'Wed').slice(0, 3)
+  const existingIdx = params.entryId ? state.blocks.findIndex((b) => b.id === params.entryId) : -1
+  const existing = existingIdx >= 0 ? state.blocks[existingIdx] : null
+
   const alert: LiveAlert = {
     id: `alert-resched-${Date.now()}`,
     kind: 'rescheduled',
     title: `Class Rescheduled · ${params.targetBatch}`,
-    detail: `Moved to ${params.targetRoom} on ${day} 14:00 (${
+    detail: `${existing ? `${existing.code} (${existing.subject})` : 'Scheduled lecture'} moved to ${params.targetRoom} on ${day} 14:00 (${
       params.isThisWeekOnly ? 'This Week Only' : 'Permanent'
     }).`,
     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     type: 'reschedule',
   }
 
-  state.blocks.push({
-    id: `blk-res-${Date.now()}`,
-    code: 'CS501',
-    subject: 'Operating Systems (Rescheduled)',
-    faculty: state.faculty[0]?.name || 'Dr. Debabrata Roy',
+  const movedBlock: ScheduleBlock = {
+    id: existing?.id || `blk-res-${Date.now()}`,
+    code: existing?.code || 'CS501',
+    subject: existing?.subject || 'Operating Systems (Rescheduled)',
+    faculty: existing?.faculty || state.faculty[0]?.name || 'Dr. Debabrata Roy',
     room: params.targetRoom,
     batch: params.targetBatch,
-    department: 'CSE',
+    department: existing?.department || 'CSE',
     day,
     start: '14:00',
     end: '15:00',
     status: 'upcoming',
-  })
+  }
+
+  if (existingIdx >= 0) {
+    state.blocks[existingIdx] = movedBlock
+  } else {
+    state.blocks.push(movedBlock)
+  }
   state.alerts.unshift(alert)
   saveState(state)
 

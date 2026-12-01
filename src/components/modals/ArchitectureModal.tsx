@@ -21,6 +21,9 @@ export function ArchitectureModal({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Platform Architecture"
         className="modal"
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
@@ -32,7 +35,7 @@ export function ArchitectureModal({ onClose }: { onClose: () => void }) {
             <h3>Platform Architecture</h3>
             <p>Three bounded layers keep the campus schedule mathematically verified and secure.</p>
           </div>
-          <button className="modal__close" onClick={onClose}>
+          <button className="modal__close" onClick={onClose} aria-label="Close architecture modal">
             <X size={18} />
           </button>
         </div>

@@ -90,11 +90,15 @@ export class EntityController {
       const safeMaxHoursWeek = Math.max(1, Math.min(parseInt(String(maxHoursPerWeek), 10) || 16, 40));
 
       const adminDeptId = req.user?.departmentId;
-      const targetDeptId = departmentId || adminDeptId;
+      const targetDeptId = departmentId || adminDeptId || 'dept-cse';
       if (req.user?.role === 'ADMIN' && adminDeptId && targetDeptId && adminDeptId !== targetDeptId) {
         res.status(403).json({ error: 'Cannot create teacher for another department' });
         return;
       }
+      const deptRow = targetDeptId
+        ? (db.prepare('SELECT name FROM departments WHERE id = ?').get(targetDeptId) as { name: string } | undefined)
+        : undefined;
+      const safeDepartment = department || deptRow?.name || 'Computer Science & Engineering';
       const id = `t-${crypto.randomUUID().slice(0, 8)}`;
       db.prepare(`
         INSERT INTO teachers (id, name, short_code, email, department, max_hours_per_day, max_hours_per_week, unavailable_slots, color)
@@ -104,30 +108,50 @@ export class EntityController {
         safeName,
         safeShortCode,
         (email && typeof email === 'string' && email.trim()) ? email.trim() : null,
-        department || 'Computer Science & Engineering',
+        safeDepartment,
         safeMaxHoursDay,
         safeMaxHoursWeek,
         JSON.stringify(unavailableSlots || []),
         color || '#6366f1'
       );
 
-      if (departmentId) {
-        db.prepare('INSERT OR REPLACE INTO teacher_departments (teacher_id, department_id, is_primary) VALUES (?, ?, 1)').run(id, departmentId);
+      if (targetDeptId) {
+        db.prepare('INSERT OR REPLACE INTO teacher_departments (teacher_id, department_id, is_primary) VALUES (?, ?, 1)').run(id, targetDeptId);
       }
 
-      res.status(201).json({ id, name: safeName, shortCode: safeShortCode, email, department, maxHoursPerDay: safeMaxHoursDay, maxHoursPerWeek: safeMaxHoursWeek, unavailableSlots, color });
+      res.status(201).json({ id, name: safeName, shortCode: safeShortCode, email, department: safeDepartment, maxHoursPerDay: safeMaxHoursDay, maxHoursPerWeek: safeMaxHoursWeek, unavailableSlots, color });
     } catch (err: unknown) {
       res.status(500).json({ error: (err as Error).message || 'Error creating teacher' });
     }
   }
 
-  static shareTeacher(req: Request, res: Response): void {
+  static shareTeacher(req: AuthenticatedRequest, res: Response): void {
     try {
       const { id } = req.params;
       const { targetDepartmentId } = req.body;
       if (!targetDepartmentId) {
         res.status(400).json({ error: 'targetDepartmentId is required' });
         return;
+      }
+      const teacher = db.prepare('SELECT id FROM teachers WHERE id = ?').get(id);
+      if (!teacher) {
+        res.status(404).json({ error: 'Faculty member not found' });
+        return;
+      }
+      const targetDept = db.prepare('SELECT id FROM departments WHERE id = ?').get(targetDepartmentId);
+      if (!targetDept) {
+        res.status(404).json({ error: 'Target department not found' });
+        return;
+      }
+      const adminDeptId = req.user?.departmentId;
+      if (req.user?.role === 'ADMIN' && adminDeptId) {
+        const ownsTeacher = db
+          .prepare('SELECT 1 FROM teacher_departments WHERE teacher_id = ? AND department_id = ?')
+          .get(id, adminDeptId);
+        if (!ownsTeacher) {
+          res.status(403).json({ error: 'Cannot share faculty not assigned to your department' });
+          return;
+        }
       }
       db.prepare('INSERT OR REPLACE INTO teacher_departments (teacher_id, department_id, is_primary) VALUES (?, ?, 0)').run(id, targetDepartmentId);
       res.json({ success: true, message: `Faculty shared with department ${targetDepartmentId}` });
@@ -209,6 +233,7 @@ export class EntityController {
       const safeCapacity = Math.max(1, Math.min(parseInt(String(capacity), 10) || 60, 500));
 
       const adminDeptId = req.user?.departmentId;
+      const resolvedDeptId = departmentId || adminDeptId || 'dept-cse';
       if (req.user?.role === 'ADMIN' && adminDeptId && departmentId && adminDeptId !== departmentId) {
         res.status(403).json({ error: 'Cannot create room for another department' });
         return;
@@ -224,10 +249,10 @@ export class EntityController {
         type || 'LECTURE_HALL',
         safeCapacity,
         building || 'Academic Block',
-        departmentId || null,
+        isShared ? null : resolvedDeptId,
         isShared ? 1 : 0
       );
-      res.status(201).json({ id, roomNumber: safeRoomNumber, name, type, capacity: safeCapacity, building, departmentId, isShared });
+      res.status(201).json({ id, roomNumber: safeRoomNumber, name, type, capacity: safeCapacity, building, departmentId: isShared ? null : resolvedDeptId, isShared });
     } catch (err: unknown) {
       res.status(500).json({ error: (err as Error).message || 'Error creating room' });
     }
@@ -298,6 +323,7 @@ export class EntityController {
       const safeDurationSlots = Math.max(1, Math.min(parseInt(String(durationSlots), 10) || 1, 4));
 
       const adminDeptId = req.user?.departmentId;
+      const resolvedDeptId = departmentId || adminDeptId || 'dept-cse';
       if (req.user?.role === 'ADMIN' && adminDeptId && departmentId && adminDeptId !== departmentId) {
         res.status(403).json({ error: 'Cannot create subject for another department' });
         return;
@@ -315,13 +341,25 @@ export class EntityController {
         safeWeeklyHours,
         safeDurationSlots,
         assignedTeacherId,
-        departmentId || null,
+        resolvedDeptId,
         preferredRoomType || 'LECTURE_HALL',
         hasDoubleBlock,
         hasDoubleBlock,
         color || '#6366f1'
       );
-      res.status(201).json({ id, code: safeCode, name: safeName, type, weeklyHours: safeWeeklyHours, durationSlots: safeDurationSlots, assignedTeacherId, departmentId, preferredRoomType, allowTwoHourBlock: Boolean(hasDoubleBlock), isDoubleBlock: Boolean(hasDoubleBlock), color });
+
+      // Automatically link newly registered department subject to batches in that department
+      const deptBatches = db.prepare('SELECT id, subject_ids FROM batches WHERE department_id = ?').all(resolvedDeptId) as Array<{ id: string; subject_ids: string }>;
+      const updateBatchStmt = db.prepare('UPDATE batches SET subject_ids = ? WHERE id = ?');
+      for (const b of deptBatches) {
+        const currentIds: string[] = JSON.parse(b.subject_ids || '[]');
+        if (!currentIds.includes(id)) {
+          currentIds.push(id);
+          updateBatchStmt.run(JSON.stringify(currentIds), b.id);
+        }
+      }
+
+      res.status(201).json({ id, code: safeCode, name: safeName, type, weeklyHours: safeWeeklyHours, durationSlots: safeDurationSlots, assignedTeacherId, departmentId: resolvedDeptId, preferredRoomType, allowTwoHourBlock: Boolean(hasDoubleBlock), isDoubleBlock: Boolean(hasDoubleBlock), color });
     } catch (err: unknown) {
       res.status(500).json({ error: (err as Error).message || 'Error creating subject' });
     }
@@ -396,10 +434,22 @@ export class EntityController {
       const safeStudents = Math.max(1, Math.min(parseInt(String(studentCount), 10) || 60, 500));
 
       const adminDeptId = req.user?.departmentId;
+      const resolvedDeptId = departmentId || adminDeptId || 'dept-cse';
       if (req.user?.role === 'ADMIN' && adminDeptId && departmentId && adminDeptId !== departmentId) {
         res.status(403).json({ error: 'Cannot create batch for another department' });
         return;
       }
+      const deptRow = resolvedDeptId
+        ? (db.prepare('SELECT name FROM departments WHERE id = ?').get(resolvedDeptId) as { name: string } | undefined)
+        : undefined;
+      const safeDepartment = department || deptRow?.name || 'Computer Science & Engineering';
+
+      let resolvedSubjectIds: string[] = Array.isArray(subjectIds) ? subjectIds : [];
+      if (resolvedSubjectIds.length === 0) {
+        const deptSubjects = db.prepare('SELECT id FROM subjects WHERE department_id = ?').all(resolvedDeptId) as Array<{ id: string }>;
+        resolvedSubjectIds = deptSubjects.map((s) => s.id);
+      }
+
       const id = `batch-${crypto.randomUUID().slice(0, 8)}`;
       db.prepare(`
         INSERT INTO batches (id, name, department, department_id, semester, section, student_count, subject_ids)
@@ -407,14 +457,14 @@ export class EntityController {
       `).run(
         id,
         safeName,
-        department || 'Computer Science & Engineering',
-        departmentId || null,
+        safeDepartment,
+        resolvedDeptId,
         safeSemester,
         section || 'A',
         safeStudents,
-        JSON.stringify(subjectIds || [])
+        JSON.stringify(resolvedSubjectIds)
       );
-      res.status(201).json({ id, name: safeName, department, departmentId, semester: safeSemester, section: section || 'A', studentCount: safeStudents, subjectIds: subjectIds || [] });
+      res.status(201).json({ id, name: safeName, department: safeDepartment, departmentId: resolvedDeptId, semester: safeSemester, section: section || 'A', studentCount: safeStudents, subjectIds: resolvedSubjectIds });
     } catch (err: unknown) {
       res.status(500).json({ error: (err as Error).message || 'Error creating batch' });
     }

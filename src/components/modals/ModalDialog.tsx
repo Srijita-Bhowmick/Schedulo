@@ -15,11 +15,23 @@ export function ModalDialog({
   onClose: () => void
 }) {
   const modalRef = useRef<HTMLDivElement>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  // Focus first field only once on mount so parent re-renders never steal input focus
+  useEffect(() => {
+    if (modalRef.current) {
+      const firstFocusable = modalRef.current.querySelector<HTMLElement>(
+        'button:not(.modal__close), input, select, textarea'
+      )
+      firstFocusable?.focus()
+    }
+  }, [])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose()
+        onCloseRef.current()
         return
       }
 
@@ -47,17 +59,9 @@ export function ModalDialog({
       }
     }
 
-    // Auto-focus first focusable element inside modal
-    if (modalRef.current) {
-      const firstFocusable = modalRef.current.querySelector<HTMLElement>(
-        'button:not(.modal__close), input, select, textarea'
-      )
-      firstFocusable?.focus()
-    }
-
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [])
 
   return (
     <motion.div

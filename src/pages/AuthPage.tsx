@@ -83,8 +83,19 @@ export function AuthPage() {
     })
   }, [])
 
-  // When selected department changes, update batch selection
+  // When selected department changes, sync batch selection to first batch of that department
   const currentDept = useMemo(() => departments.find((d) => d.id === selectedDeptId), [departments, selectedDeptId])
+
+  useEffect(() => {
+    if (currentDept && currentDept.batches.length > 0) {
+      const stillValid = currentDept.batches.some((b) => b.id === selectedBatchId)
+      if (!stillValid) {
+        setSelectedBatchId(currentDept.batches[0].id)
+      }
+    } else if (currentDept && currentDept.batches.length === 0) {
+      setSelectedBatchId('')
+    }
+  }, [currentDept, selectedBatchId])
 
   const updateOtp = (index: number, value: string) =>
     setOtp((items) => items.map((item, itemIndex) => (itemIndex === index ? value.slice(-1) : item)))
@@ -121,6 +132,7 @@ export function AuthPage() {
         role,
         mode,
         name: name || username.split('@')[0],
+        departmentId: role === 'student' ? selectedDeptId : undefined,
         departmentName: role === 'hod' ? hodDeptName : currentDept?.name,
         departmentCode: role === 'hod' ? hodDeptCode : currentDept?.code,
         facultyJoinCode: role === 'teacher' ? facultyJoinCode : undefined,
@@ -153,17 +165,23 @@ export function AuthPage() {
     setError('')
     setLoading(true)
 
-    const codeStr = otp.join('')
-    const valid = await verifyTwoFactor(codeStr)
-    setLoading(false)
+    try {
+      const codeStr = otp.join('')
+      const valid = await verifyTwoFactor(codeStr)
 
-    if (!valid) {
-      setError('Enter the valid six-digit authenticator code to continue.')
-      return
+      if (!valid) {
+        setError('Enter the valid six-digit authenticator code to continue.')
+        return
+      }
+
+      const targetRoute = ROLE_META[session?.role ?? role].route as Path
+      navigate(targetRoute)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Invalid or expired six-digit authenticator code.'
+      setError(message)
+    } finally {
+      setLoading(false)
     }
-
-    const targetRoute = ROLE_META[session?.role ?? role].route as Path
-    navigate(targetRoute)
   }
 
   return (
@@ -248,17 +266,36 @@ export function AuthPage() {
               )}
 
               <div className="auth-toggle">
-                <button className={mode === 'signin' ? 'is-active' : ''} onClick={() => setMode('signin')}>
+                <button
+                  className={mode === 'signin' ? 'is-active' : ''}
+                  onClick={() => {
+                    setMode('signin')
+                    setError('')
+                  }}
+                >
                   SIGN IN
                 </button>
-                <button className={mode === 'signup' ? 'is-active' : ''} onClick={() => setMode('signup')}>
+                <button
+                  className={mode === 'signup' ? 'is-active' : ''}
+                  onClick={() => {
+                    setMode('signup')
+                    setError('')
+                  }}
+                >
                   SIGN UP
                 </button>
               </div>
 
               <div className="role-switch">
                 {(['student', 'teacher', 'hod'] as Role[]).map((item) => (
-                  <button key={item} className={role === item ? 'is-active' : ''} onClick={() => setRole(item)}>
+                  <button
+                    key={item}
+                    className={role === item ? 'is-active' : ''}
+                    onClick={() => {
+                      setRole(item)
+                      setError('')
+                    }}
+                  >
                     {item === 'hod' ? 'HOD / ADMIN' : ROLE_META[item].label.toUpperCase()}
                   </button>
                 ))}
@@ -450,36 +487,45 @@ export function AuthPage() {
                 )}
               </p>
 
-              {mode === 'signup' && (
+              {(mode === 'signup' || Boolean(session?.qrCodeDataUrl)) && (
                 <>
                   <div className="qr-box" aria-label="Authenticator setup QR code">
-                    <QRCodeSVG
-                      value={`otpauth://totp/Schedulo:${username || 'campus.user'}?secret=${(
-                        session?.secret ?? 'JBSWY3DPEHPK3PXP'
-                      ).replace(/\s/g, '')}&issuer=Schedulo`}
-                      size={110}
-                      bgColor="#F7FBFD"
-                      fgColor="#092327"
-                      includeMargin={false}
-                    />
+                    {session?.qrCodeDataUrl ? (
+                      <img
+                        src={session.qrCodeDataUrl}
+                        alt="Authenticator setup QR code"
+                        width={110}
+                        height={110}
+                      />
+                    ) : (
+                      <QRCodeSVG
+                        value={`otpauth://totp/Schedulo:${username || 'campus.user'}?secret=${(
+                          session?.secret || 'JBSWY3DPEHPK3PXP'
+                        ).replace(/\s/g, '')}&issuer=Schedulo`}
+                        size={110}
+                        bgColor="#F7FBFD"
+                        fgColor="#092327"
+                        includeMargin={false}
+                      />
+                    )}
                   </div>
-                  <div className="manual-secret">
-                    <span>BASE32 MANUAL SECRET</span>
-                    <strong>
-                      {session?.secret ?? 'JBSW Y3DP EHPK 3PXP'}
-                      <button
-                        className="copy-button"
-                        type="button"
-                        title="Copy Secret"
-                        aria-label="Copy Secret"
-                        onClick={() =>
-                          navigator.clipboard?.writeText(session?.secret ?? 'JBSW Y3DP EHPK 3PXP')
-                        }
-                      >
-                        <Copy size={13} />
-                      </button>
-                    </strong>
-                  </div>
+                  {session?.secret && (
+                    <div className="manual-secret">
+                      <span>BASE32 MANUAL SECRET</span>
+                      <strong>
+                        {session.secret}
+                        <button
+                          className="copy-button"
+                          type="button"
+                          title="Copy Secret"
+                          aria-label="Copy Secret"
+                          onClick={() => navigator.clipboard?.writeText(session.secret || '')}
+                        >
+                          <Copy size={13} />
+                        </button>
+                      </strong>
+                    </div>
+                  )}
                 </>
               )}
 
