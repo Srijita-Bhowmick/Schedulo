@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// [M-22] & [M-26]: Split vendor chunks (Three.js WebGL, Framer Motion, QR Code) & set base: './' for GitHub Pages
+// [M-22] & [M-26]: Split vendor chunks cleanly (React together, Three.js WebGL, Framer Motion, QR Code) & set base: './' for GitHub Pages
 export default defineConfig({
   plugins: [react()],
   base: './',
@@ -18,11 +18,14 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'three-vendor': ['three', '@react-three/fiber', '@react-three/drei'],
-          'motion-vendor': ['framer-motion'],
-          'qr-vendor': ['qrcode.react'],
-          'lucide-vendor': ['lucide-react'],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (/[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react-vendor'
+          if (/[\\/](three|@react-three)[\\/]/.test(id)) return 'three-vendor'
+          if (/[\\/]framer-motion[\\/]/.test(id)) return 'motion-vendor'
+          if (/[\\/]qrcode\.react[\\/]/.test(id)) return 'qr-vendor'
+          if (/[\\/]lucide-react[\\/]/.test(id)) return 'lucide-vendor'
+          return undefined
         },
       },
     },
