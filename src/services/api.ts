@@ -1,3 +1,28 @@
+import { navigate } from '../utils/navigation'
+import {
+  createSandboxDemoSession,
+  isDemoToken,
+  sandboxCommitReschedule,
+  sandboxCreateBatch,
+  sandboxCreateFaculty,
+  sandboxCreateRoom,
+  sandboxCreateSubject,
+  sandboxDeleteBatch,
+  sandboxDeleteFaculty,
+  sandboxDeleteRoom,
+  sandboxDeleteSubject,
+  sandboxGetDepartments,
+  sandboxGetHodDashboard,
+  sandboxGetStudentDashboard,
+  sandboxGetTeacherDashboard,
+  sandboxPublishTimetable,
+  sandboxRunSolver,
+  sandboxShareFaculty,
+  sandboxUpdateCollegeConfig,
+  sandboxUpdateTeacherAvailability,
+  sandboxValidateReschedule,
+} from './demoSandbox'
+
 export type Role = 'student' | 'teacher' | 'hod' | 'admin'
 export type DashboardView = 'timeline' | 'matrix'
 
@@ -143,7 +168,41 @@ export const ROLE_META: Record<Role, RoleMeta> = {
 
 // [M-29] Dynamic API base supporting VITE_API_BASE_URL for GitHub Pages and production backends
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string) || '/api'
-let activeAuthSession: AuthSession | null = null
+let activeAuthSession: (AuthSession & { isDemo?: boolean; name?: string }) | null = null
+let cachedBackendOnline: boolean | null = null
+
+export async function checkBackendHealth(forceRefresh = false): Promise<boolean> {
+  if (cachedBackendOnline !== null && !forceRefresh) {
+    return cachedBackendOnline
+  }
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 2500)
+    const res = await fetch(`${API_BASE}/health`, { signal: controller.signal })
+    clearTimeout(timer)
+    if (!res.ok) {
+      cachedBackendOnline = false
+      return false
+    }
+    const contentType = res.headers.get('content-type') || ''
+    if (!contentType.includes('application/json')) {
+      cachedBackendOnline = false
+      return false
+    }
+    const data = await res.json()
+    cachedBackendOnline = data?.status === 'healthy'
+    return cachedBackendOnline
+  } catch {
+    cachedBackendOnline = false
+    return false
+  }
+}
+
+export function enterDemoSandboxRole(role: Role): string {
+  const demo = createSandboxDemoSession(role)
+  setStoredToken(demo.token, demo.user)
+  return ROLE_META[demo.role].route
+}
 
 export function getStoredToken(): string | null {
   try {
@@ -189,7 +248,7 @@ export function handleApiResponseStatus(res: Response): void {
       sessionStorage.setItem('schedulo_auth_notice', 'Session expired. Please sign in again.')
     } catch {}
     if (typeof window !== 'undefined' && window.location.pathname !== '/auth' && window.location.pathname !== '/') {
-      window.location.href = '/auth'
+      navigate('/auth')
     }
     throw new Error('Session expired. Please sign in again.')
   }
@@ -281,39 +340,44 @@ export function computeLiveScheduleStatus(blocks: ScheduleBlock[]): {
 export async function getDepartments(): Promise<{ collegeName: string; departments: DepartmentData[] }> {
   try {
     const res = await fetch(`${API_BASE}/departments`)
-    if (res.ok) {
+    const contentType = res.headers.get('content-type') || ''
+    if (res.ok && contentType.includes('application/json')) {
       return await res.json()
     }
   } catch (err) {
     console.warn('Error fetching departments:', err)
   }
-  return {
-    collegeName: 'Apex Institute of Technology & Science',
-    departments: [
-      {
-        id: 'dept-cse',
-        name: 'Computer Science & Engineering',
-        code: 'CSE',
-        batches: [
-          { id: 'batch-1', name: 'CSE-5A', semester: 5, section: 'A', studentCount: 60 },
-          { id: 'batch-2', name: 'CSE-5B', semester: 5, section: 'B', studentCount: 58 },
-        ],
-      },
-      {
-        id: 'dept-ece',
-        name: 'Electronics & Communication Engineering',
-        code: 'ECE',
-        batches: [
-          { id: 'batch-3', name: 'ECE-5A', semester: 5, section: 'A', studentCount: 55 },
-        ],
-      },
-    ],
-  }
+  return sandboxGetDepartments()
 }
 
 export async function createAuthSession(payload: AuthPayload): Promise<AuthSession> {
   const email = payload.username.includes('@') ? payload.username : `${payload.username}@schedulo.edu`
   const backendRole = payload.role === 'hod' ? 'ADMIN' : payload.role.toUpperCase()
+
+  const backendOnline = await checkBackendHealth()
+  if (!backendOnline) {
+    const demo = createSandboxDemoSession(payload.role, payload.name || payload.username, email)
+    if (payload.mode === 'signup' && payload.role === 'student' && !payload.enable2fa) {
+      setStoredToken(demo.token, demo.user)
+      return {
+        username: payload.username,
+        role: demo.role,
+        twoFactorRequired: false,
+        email,
+      }
+    }
+    activeAuthSession = {
+      username: payload.username,
+      role: demo.role,
+      twoFactorRequired: true,
+      secret: 'JBSWY3DPEHPK3PXP',
+      email,
+      facultyJoinCode: demo.role === 'hod' ? demo.facultyJoinCode : undefined,
+      isDemo: true,
+      name: payload.name || payload.username,
+    }
+    return activeAuthSession
+  }
 
   if (payload.mode === 'signup') {
     const res = await fetch(`${API_BASE}/auth/register`, {
@@ -403,6 +467,16 @@ export async function verifyTwoFactor(code: string): Promise<boolean> {
   const cleanCode = code.replace(/\s/g, '')
   if (cleanCode.length !== 6) return false
 
+  if (activeAuthSession?.isDemo) {
+    const demo = createSandboxDemoSession(
+      activeAuthSession.role,
+      activeAuthSession.name,
+      activeAuthSession.email
+    )
+    setStoredToken(demo.token, demo.user)
+    return true
+  }
+
   if (activeAuthSession?.pre2faToken) {
     const res = await fetch(`${API_BASE}/auth/verify-login-totp`, {
       method: 'POST',
@@ -442,6 +516,9 @@ export async function verifyTwoFactor(code: string): Promise<boolean> {
 
 export async function getStudentDashboard(): Promise<StudentDashboardData> {
   const token = getStoredToken()
+  if (isDemoToken(token)) {
+    return sandboxGetStudentDashboard()
+  }
   const user = getStoredUser()
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
 
@@ -534,6 +611,9 @@ export async function getStudentDashboard(): Promise<StudentDashboardData> {
 
 export async function getTeacherDashboard(): Promise<TeacherDashboardData> {
   const token = getStoredToken()
+  if (isDemoToken(token)) {
+    return sandboxGetTeacherDashboard()
+  }
   const user = getStoredUser()
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
 
@@ -615,6 +695,9 @@ export async function getTeacherDashboard(): Promise<TeacherDashboardData> {
 
 export async function getHodDashboard(): Promise<HodDashboardData> {
   const token = getStoredToken()
+  if (isDemoToken(token)) {
+    return sandboxGetHodDashboard()
+  }
   const user = getStoredUser()
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
 
@@ -740,6 +823,9 @@ export const getAdminDashboard = getHodDashboard
 
 export async function runDeterministicSolver(): Promise<SolverResult> {
   const token = getStoredToken()
+  if (isDemoToken(token)) {
+    return sandboxRunSolver()
+  }
   const user = getStoredUser()
   const targetDeptId = user?.departmentId || user?.department_id || 'dept-cse'
 
@@ -790,6 +876,9 @@ export async function runDeterministicSolver(): Promise<SolverResult> {
 
 export async function validateReschedule(targetRoom: string, targetBatch: string, isThisWeekOnly = true): Promise<{ valid: boolean; message: string }> {
   const token = getStoredToken()
+  if (isDemoToken(token)) {
+    return sandboxValidateReschedule(targetRoom, targetBatch, isThisWeekOnly)
+  }
   const res = await fetch(`${API_BASE}/teacher/reschedule`, {
     method: 'POST',
     headers: {
@@ -815,6 +904,9 @@ export async function validateReschedule(targetRoom: string, targetBatch: string
 
 export async function publishTimetable(): Promise<{ publishedAt: string; recipients: number }> {
   const token = getStoredToken()
+  if (isDemoToken(token)) {
+    return sandboxPublishTimetable()
+  }
   const user = getStoredUser()
   const targetDeptId = user?.departmentId || user?.department_id || 'dept-cse'
 
@@ -841,6 +933,7 @@ export async function publishTimetable(): Promise<{ publishedAt: string; recipie
 
 export async function updateCollegeConfig(config: Partial<CollegeConfig>): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxUpdateCollegeConfig(config)
   const res = await fetch(`${API_BASE}/config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -852,6 +945,7 @@ export async function updateCollegeConfig(config: Partial<CollegeConfig>): Promi
 
 export async function updateTeacherAvailability(teacherId: string, unavailableSlots: string[]): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxUpdateTeacherAvailability(teacherId, unavailableSlots)
   const formattedSlots = unavailableSlots.map((s) => {
     const [day, time] = s.split('-')
     const periodTimes = ['09:00', '10:00', '11:00', '12:00', '14:00', '15:00']
@@ -879,6 +973,7 @@ export async function commitReschedule(params: {
   isThisWeekOnly?: boolean;
 }): Promise<{ valid: boolean; message: string; alert?: any }> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxCommitReschedule(params)
   const res = await fetch(`${API_BASE}/teacher/reschedule`, {
     method: 'POST',
     headers: {
@@ -908,6 +1003,7 @@ export async function commitReschedule(params: {
 // Admin Entity CRUD APIs
 export async function createRoom(room: { roomNumber: string; capacity: number; building?: string; isShared?: boolean }): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxCreateRoom(room)
   const res = await fetch(`${API_BASE}/entities/rooms`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -924,6 +1020,7 @@ export async function createRoom(room: { roomNumber: string; capacity: number; b
 
 export async function deleteRoom(id: string): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxDeleteRoom(id)
   const res = await fetch(`${API_BASE}/entities/rooms/${id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
@@ -934,6 +1031,7 @@ export async function deleteRoom(id: string): Promise<boolean> {
 
 export async function createFaculty(faculty: { name: string; shortCode: string; email?: string; department?: string }): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxCreateFaculty(faculty)
   const res = await fetch(`${API_BASE}/entities/teachers`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -945,6 +1043,7 @@ export async function createFaculty(faculty: { name: string; shortCode: string; 
 
 export async function shareFaculty(id: string, targetDepartmentId: string): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxShareFaculty(id, targetDepartmentId)
   const res = await fetch(`${API_BASE}/entities/teachers/${id}/share`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -956,6 +1055,7 @@ export async function shareFaculty(id: string, targetDepartmentId: string): Prom
 
 export async function deleteFaculty(id: string): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxDeleteFaculty(id)
   const res = await fetch(`${API_BASE}/entities/teachers/${id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
@@ -966,6 +1066,7 @@ export async function deleteFaculty(id: string): Promise<boolean> {
 
 export async function createBatch(batch: { name: string; semester: number; section: string; studentCount: number }): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxCreateBatch(batch)
   const res = await fetch(`${API_BASE}/entities/batches`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -982,6 +1083,7 @@ export async function createBatch(batch: { name: string; semester: number; secti
 
 export async function deleteBatch(id: string): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxDeleteBatch(id)
   const res = await fetch(`${API_BASE}/entities/batches/${id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
@@ -992,6 +1094,7 @@ export async function deleteBatch(id: string): Promise<boolean> {
 
 export async function createSubject(subject: { code: string; name: string; weeklyHours: number; assignedTeacherId: string; allowTwoHourBlock?: boolean }): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxCreateSubject(subject)
   const res = await fetch(`${API_BASE}/entities/subjects`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -1010,6 +1113,7 @@ export async function createSubject(subject: { code: string; name: string; weekl
 
 export async function deleteSubject(id: string): Promise<boolean> {
   const token = getStoredToken()
+  if (isDemoToken(token)) return sandboxDeleteSubject(id)
   const res = await fetch(`${API_BASE}/entities/subjects/${id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },

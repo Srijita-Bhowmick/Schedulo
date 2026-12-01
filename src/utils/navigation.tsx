@@ -10,21 +10,31 @@ export type Path =
   | '/dashboard/hod'
 
 function getCurrentPath(): Path {
-  // [M-26] Support hash routing fallback for GitHub Pages
-  if (typeof window !== 'undefined' && window.location.hash && window.location.hash.startsWith('#/')) {
+  if (typeof window === 'undefined') return '/'
+  // Always read hash route when present (GitHub Pages / static builds)
+  if (window.location.hash && window.location.hash.startsWith('#/')) {
     return (window.location.hash.slice(1) as Path) || '/'
   }
-  return (typeof window !== 'undefined' ? (window.location.pathname as Path) : '/') || '/'
+  const pathname = window.location.pathname || '/'
+  if (pathname.toLowerCase().startsWith('/schedulo')) {
+    return '/'
+  }
+  return (pathname as Path) || '/'
+}
+
+export function isStaticHostedEnvironment(): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    window.location.protocol === 'file:' ||
+    window.location.hash.startsWith('#/') ||
+    window.location.pathname.toLowerCase().includes('/schedulo') ||
+    window.location.hostname.endsWith('github.io')
+  )
 }
 
 export function navigate(path: Path) {
   if (typeof window === 'undefined') return
-  const isHashMode =
-    window.location.protocol === 'file:' ||
-    window.location.hash.startsWith('#/') ||
-    window.location.pathname.includes('/schedulo')
-
-  if (isHashMode) {
+  if (isStaticHostedEnvironment()) {
     window.location.hash = path
   } else {
     window.history.pushState({}, '', path)

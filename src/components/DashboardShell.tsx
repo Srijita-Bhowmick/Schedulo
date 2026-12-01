@@ -19,8 +19,10 @@ import {
   Role,
   ScheduleBlock,
   clearStoredAuth,
+  getStoredToken,
   getStoredUser,
 } from '../services/api'
+import { isDemoToken } from '../services/demoSandbox'
 import { Badge, BrandMark, Button, StatusPill, Surface, cn } from './ui'
 import { formatClock, navigate, PageTransition } from '../utils/navigation'
 
@@ -399,7 +401,9 @@ export function DashboardShell({
                 <span>{theme === 'light' ? 'Dark Mode' : 'Light Mode'}</span>
               </button>
 
-              <StatusPill tone="mist">2FA VERIFIED</StatusPill>
+              <StatusPill tone="mist">
+                {isDemoToken(getStoredToken()) ? 'DEMO SANDBOX' : '2FA VERIFIED'}
+              </StatusPill>
               <LiveClock />
 
               <div className="user-block">

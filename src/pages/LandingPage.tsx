@@ -1,22 +1,30 @@
 import React, { useEffect, useState } from 'react'
 import { AnimatePresence } from 'framer-motion'
-import { Role, getDepartments } from '../services/api'
+import { ROLE_META, Role, checkBackendHealth, enterDemoSandboxRole, getDepartments } from '../services/api'
 import { BrandMark, Button, InlineArrow } from '../components/ui'
 import { SpatialTimetable } from '../components/SpatialTimetable'
 import { ArchitectureModal } from '../components/modals/ArchitectureModal'
-import { navigate, PageTransition } from '../utils/navigation'
+import { Path, navigate, PageTransition } from '../utils/navigation'
 
 export function LandingPage() {
   const [architectureOpen, setArchitectureOpen] = useState(false)
   const [collegeName, setCollegeName] = useState('Apex Institute of Technology & Science')
+  const [backendOnline, setBackendOnline] = useState<boolean | null>(null)
 
   useEffect(() => {
     getDepartments().then((data) => {
       if (data.collegeName) setCollegeName(data.collegeName)
     })
+    checkBackendHealth().then(setBackendOnline)
   }, [])
 
-  const enterRolePortal = (role: Role) => {
+  const enterRolePortal = async (role: Role) => {
+    const isOnline = backendOnline !== null ? backendOnline : await checkBackendHealth()
+    if (!isOnline) {
+      const targetRoute = enterDemoSandboxRole(role)
+      navigate(targetRoute as Path)
+      return
+    }
     localStorage.setItem('schedulo_selected_role', role)
     navigate('/auth')
   }
